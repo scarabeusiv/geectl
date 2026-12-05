@@ -670,7 +670,11 @@ pub(crate) fn ymd_days_ago(days: u64) -> String {
     // The local clock is clamped to the calendar's range before the
     // subtraction, so the conversion below cannot fail and this
     // stays infallible.
-    let secs = now.min(MAX_UNIX_SECS).saturating_sub(days * 86_400);
+    // The multiplication saturates: a huge `days` clamps to
+    // the epoch instead of wrapping in release.
+    let secs = now
+        .min(MAX_UNIX_SECS)
+        .saturating_sub(days.saturating_mul(86_400));
     ymd_from_unix(secs).expect("clamped now minus days is in range")
 }
 
@@ -2559,16 +2563,12 @@ mod tests {
         // 253402300800 is one second past year 9999: the server
         // timestamp is out of the `time` calendar's range, so the
         // check fails closed instead of reading forwards since
-        // the saturated epoch date.
-        let http = factory_tree_present(factory_meta_absent(base_http()))
-            .with_get(
-                &history_url(PROJECT, PACKAGE, Some(1)),
-                &history_xml(&[(2, DEVEL_SRCMD5, 253402300800, Some(99))]),
-            )
-            .with_get(
-                &forwards_search_url(vec![RequestState::Accepted], Some("1970-01-01")),
-                &collection(&[]),
-            );
+        // the saturated epoch date. No forwards-search mock is
+        // registered: last_change() fails before any search runs.
+        let http = factory_tree_present(factory_meta_absent(base_http())).with_get(
+            &history_url(PROJECT, PACKAGE, Some(1)),
+            &history_xml(&[(2, DEVEL_SRCMD5, 253402300800, Some(99))]),
+        );
         let client = obs_client(&http);
         let err = client
             .forward_check(PROJECT, PACKAGE, USER, None)
@@ -2879,6 +2879,14 @@ mod tests {
         assert_eq!(ymd_from_unix(253402300799), Some("9999-12-31".to_string()));
         // One second past year 9999 is out of range, not the epoch.
         assert_eq!(ymd_from_unix(253402300800), None);
+    }
+
+    #[test]
+    fn ymd_days_ago_saturates_on_huge_days() {
+        // A huge `days` saturates instead of wrapping: the
+        // multiplication clamps, the subtraction clamps, and
+        // the date is the epoch.
+        assert_eq!(ymd_days_ago(u64::MAX), "1970-01-01");
     }
 
     #[test]

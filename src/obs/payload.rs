@@ -1816,19 +1816,19 @@ fn accept_at_in_hours(hours: u64) -> Result<String, GeectlError> {
     // conversion: the same refusal as the old year check.
     time::OffsetDateTime::from_unix_timestamp(i64::try_from(secs).map_err(|_| too_many())?)
         .map_err(|_| too_many())?;
-    Ok(iso8601_utc_from_unix(secs))
+    iso8601_utc_from_unix(secs).ok_or_else(too_many)
 }
 
 /// Format Unix `secs` as ISO-8601 UTC
 /// (`2026-11-22T12:34:56+00:00`). The civil conversion is the `time`
 /// crate's calendar, so leap years (including the 400-year rule)
 /// fall out of it instead of a lookup table. Out-of-range instants
-/// saturate to the epoch: callers pass validated timestamps (see
-/// `accept_at_in_hours`), and the signature is infallible.
-fn iso8601_utc_from_unix(secs: u64) -> String {
-    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(secs as i128 * 1_000_000_000)
-        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    format!(
+/// return `None` instead of saturating to a valid-looking epoch
+/// date: the signature is fallible so a caller cannot silently
+/// render the epoch for an instant the calendar cannot represent.
+fn iso8601_utc_from_unix(secs: u64) -> Option<String> {
+    let dt = time::OffsetDateTime::from_unix_timestamp_nanos(secs as i128 * 1_000_000_000).ok()?;
+    Some(format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
         dt.year(),
         dt.month() as u8,
@@ -1836,7 +1836,7 @@ fn iso8601_utc_from_unix(secs: u64) -> String {
         dt.hour(),
         dt.minute(),
         dt.second()
-    )
+    ))
 }
 
 /// The `type` attributes of the `<action>` elements in `xml`, in
@@ -6703,37 +6703,36 @@ mod tests {
         // 4-year leap day, a plain instant, the century non-leap
         // year (2100 has no Feb 29, so Mar 1 follows Feb 28), and
         // the 32-bit rollover.
-        assert_eq!(iso8601_utc_from_unix(0), "1970-01-01T00:00:00+00:00");
         assert_eq!(
-            iso8601_utc_from_unix(946_684_799),
+            iso8601_utc_from_unix(0).unwrap(),
+            "1970-01-01T00:00:00+00:00"
+        );
+        assert_eq!(
+            iso8601_utc_from_unix(946_684_799).unwrap(),
             "1999-12-31T23:59:59+00:00"
         );
         assert_eq!(
-            iso8601_utc_from_unix(951_782_400),
+            iso8601_utc_from_unix(951_782_400).unwrap(),
             "2000-02-29T00:00:00+00:00"
         );
         assert_eq!(
-            iso8601_utc_from_unix(1_709_164_800),
+            iso8601_utc_from_unix(1_709_164_800).unwrap(),
             "2024-02-29T00:00:00+00:00"
         );
         assert_eq!(
-            iso8601_utc_from_unix(1_795_350_896),
+            iso8601_utc_from_unix(1_795_350_896).unwrap(),
             "2026-11-22T12:34:56+00:00"
         );
         assert_eq!(
-            iso8601_utc_from_unix(4_107_542_400),
+            iso8601_utc_from_unix(4_107_542_400).unwrap(),
             "2100-03-01T00:00:00+00:00"
         );
         assert_eq!(
-            iso8601_utc_from_unix(2_147_483_647),
+            iso8601_utc_from_unix(2_147_483_647).unwrap(),
             "2038-01-19T03:14:07+00:00"
         );
-        // Out-of-range instants saturate to the epoch (see
-        // iso8601_utc_from_unix).
-        assert_eq!(
-            iso8601_utc_from_unix(253402300800),
-            "1970-01-01T00:00:00+00:00"
-        );
+        // An instant past year 9999 is out of range, not the epoch.
+        assert_eq!(iso8601_utc_from_unix(253402300800), None);
     }
 
     #[test]
