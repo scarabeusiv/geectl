@@ -344,7 +344,7 @@ without evaluating trust.
 ## `maintenance` — maintained instances, branching + submission
 
 - `geectl maintenance maintained-instances --package <PACKAGE>` — List the maintained instances of a package: the projects carrying the OBS:Maintained attribute that the package exists in, with where a branch would land; key flags: --attribute <ATTRIBUTE>, --update-project-attribute <UPDATE_PROJECT_ATTRIBUTE>
-- `geectl maintenance maintenance-branch --package <PACKAGE>` — Branch a maintained package into its maintenance branch project and report where it landed; key flags: --backend <BACKEND> (default `obs`), --target-project <TARGET_PROJECT>; OBS: --attribute <ATTRIBUTE>, --update-project-attribute <UPDATE_PROJECT_ATTRIBUTE>; Gitea (`--backend gitea`): --release <RELEASE> — fork the pool repo for the release and create the maintenance branch package tracking the fork; refuses a maintained-product target, exit 40
+- `geectl maintenance maintenance-branch --package <PACKAGE>` — Branch a maintained package into its maintenance branch project and report where it landed; key flags: --backend <BACKEND> (default `obs`), --target-project <TARGET_PROJECT>; OBS: --attribute <ATTRIBUTE>, --update-project-attribute <UPDATE_PROJECT_ATTRIBUTE>, --version (read-only: print each maintained instance's version from its source revision); Gitea (`--backend gitea`): --release <RELEASE> — fork the pool repo for the release and create the maintenance branch package tracking the fork; refuses a maintained-product target, exit 40
 - `geectl maintenance submit --backend <BACKEND>` — File a maintenance update on the named forge: an OBS maintenance incident (`--backend obs`) or a Gitea pull request against a maintained branch (`--backend gitea`, and the arm refuses a `--base` the target repo does not carry); key flags: OBS: --source-project <SOURCE_PROJECT>, --source-package <SOURCE_PACKAGE>, --target-project <TARGET_PROJECT>, --description <DESCRIPTION>; Gitea: --repo <OWNER/REPO>, --head <HEAD>, --base <BASE>, --title <TITLE>
 
 ## `service` — service reads and trigger
@@ -607,6 +607,8 @@ plan never shows it (the login is only known live).
 `mbranch -c` branches and then checks out the new coordinates
 (`mbranch PACKAGE [TARGET]`; `--target-project` is the same
 target by flag — pass one or the other, not both).
+`mbranch --version` prints the version of the maintained package
+(read-only; never branches).
 Unmapped flags and unknown verbs fail naming what exists;
 `sr -r/-s`, `commit -n/-f`, and `mr --enforce-branching` name
 the geectl leaf that covers the intent instead.

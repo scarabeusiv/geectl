@@ -185,6 +185,7 @@ via `osc api`.
 | `osc mbranch [SOURCEPACKAGE [TARGETPROJECT]]` (flat top-level command, positionals) | `geectl maintenance maintenance-branch --package … [--target-project …]` | Grouped under the maintenance noun; package and target are named flags |
 | `osc maintained` / `osc sm` (aliases of `mbranch`, list-only) | `geectl maintenance maintained-instances --package …` | The list form is its own leaf. Semantics match for `sm`: both are the dry-run branch call. The `[git] org/package:branch` lines from the Gitea cache are Gitea scope. |
 | `osc mbranch -c/--checkout` | `geectl maintenance maintenance-branch` then `geectl checkout PROJECT PACKAGE` | Branches AND checks out a working copy; geectl does the two steps as two commands — the branch, then a checkout of the new package |
+| `osc mbranch --version` | `geectl maintenance maintenance-branch --package … --version` | A read-only form: prints each maintained instance's version from its source revision, like osc's dry-run listing; nothing is branched |
 
 Unchanged: `--attribute` and
 `--update-project-attribute` keep osc's names and defaults

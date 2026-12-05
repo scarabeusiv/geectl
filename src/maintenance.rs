@@ -174,6 +174,13 @@ pub struct BranchArgs {
     /// (`home:<user>:branches:OBS_Maintained:<package>`).
     #[arg(long)]
     target_project: Option<String>,
+    /// Print the version of the maintained package (osc
+    /// `mbranch --version`): one line per maintained instance
+    /// with the version from its source revision. A read-only
+    /// form: nothing is branched, and it cannot be combined with
+    /// `--live`. OBS only.
+    #[arg(long)]
+    version: bool,
 }
 
 /// Run a `maintenance` subcommand: returns `(payload, text)` — the JSON
@@ -400,6 +407,12 @@ fn branch_backend(args: &BranchArgs) -> Result<BranchBackend, GeectlError> {
                     "--update-project-attribute does not apply to a Gitea maintenance branch: it belongs to an OBS maintenance branch",
                 ));
             }
+            if args.version {
+                return Err(GeectlError::new(
+                    ErrorKind::UnsupportedFlagForBackend,
+                    "--version does not apply to a Gitea maintenance branch: it belongs to an OBS maintenance branch",
+                ));
+            }
             let release = required_flag(
                 &args.release,
                 "--release",
@@ -412,6 +425,20 @@ fn branch_backend(args: &BranchArgs) -> Result<BranchBackend, GeectlError> {
     }
 }
 
+/// Refuse `--version` with `--live`: the version form only
+/// prints the version of the maintained package and never
+/// branches, so a live run would branch while the flag asks for
+/// a read.
+fn refuse_version_with_live(version: bool, live: bool) -> Result<(), GeectlError> {
+    if version && live {
+        return Err(GeectlError::new(
+            ErrorKind::InvalidInput,
+            "--version only prints the version of the maintained package and does not branch; it cannot be combined with --live",
+        ));
+    }
+    Ok(())
+}
+
 fn maintenance_branch(
     args: BranchArgs,
     debug: &Debug,
@@ -419,6 +446,7 @@ fn maintenance_branch(
     instance: Option<&str>,
 ) -> Result<(Value, String), GeectlError> {
     let backend = branch_backend(&args)?;
+    refuse_version_with_live(args.version, live)?;
     let dry_run = dry_run_for(live, debug);
     let http = UreqClient::new(Timeout::default())?.with_debug(debug.clone());
     match backend {
@@ -439,6 +467,9 @@ fn maintenance_branch_obs(
     http: &dyn HttpClient,
     dry_run: &DryRun,
 ) -> Result<(Value, String), GeectlError> {
+    if args.version {
+        return maintenance_branch_version(args, debug, instance, http);
+    }
     let options = branch_options(
         args.attribute.as_deref(),
         args.update_project_attribute.as_deref(),
@@ -464,6 +495,79 @@ fn maintenance_branch_obs(
             Ok((payload, text))
         }
     }
+}
+
+/// The `--version` form of `maintenance maintenance-branch`:
+/// the maintained instances with the version of each, from the
+/// source revision of the instance's own project/package — the
+/// read `osc mbranch --version` makes in its dry-run listing.
+/// Read-only: nothing is branched.
+fn maintenance_branch_version(
+    args: BranchArgs,
+    debug: &Debug,
+    instance: Option<&str>,
+    http: &dyn HttpClient,
+) -> Result<(Value, String), GeectlError> {
+    let options = branch_options(
+        args.attribute.as_deref(),
+        args.update_project_attribute.as_deref(),
+        args.target_project.as_deref(),
+    )?;
+    let client = obs_client(http, debug, false, instance)?;
+    let instances = client.maintained_instances(&args.package, &options)?;
+    let mut versions = Vec::with_capacity(instances.len());
+    for instance in &instances {
+        versions.push(client.source_version(&instance.source_project, &instance.source_package)?);
+    }
+    let payload = json!({
+        "package": args.package,
+        "backend": "obs",
+        "version": true,
+        "instances": instances
+            .iter()
+            .zip(versions.iter())
+            .map(|(instance, version)| instance_version_json(instance, version.as_deref()))
+            .collect::<Vec<_>>(),
+    });
+    let text = render_versions_text(&args.package, &instances, &versions);
+    Ok((payload, text))
+}
+
+/// One maintained instance with its version as JSON: the
+/// `maintained-instances` record plus the version from the
+/// instance's source revision (`null` when the server reports
+/// none).
+fn instance_version_json(instance: &MaintainedInstance, version: Option<&str>) -> Value {
+    let mut record = instance_json(instance);
+    record["version"] = version.map(Value::from).unwrap_or(Value::Null);
+    record
+}
+
+/// Render the versions as one line per instance,
+/// `project/package (version: X)` — osc's dry-run listing
+/// lines, with `unknown` where the server reports no version.
+/// An empty listing prints an explicit line, never empty output.
+fn render_versions_text(
+    package: &str,
+    instances: &[MaintainedInstance],
+    versions: &[Option<String>],
+) -> String {
+    if instances.is_empty() {
+        return format!("no maintained instances for {package}");
+    }
+    instances
+        .iter()
+        .zip(versions.iter())
+        .map(|(instance, version)| {
+            format!(
+                "{}/{} (version: {})",
+                instance.source_project,
+                instance.source_package,
+                version.as_deref().unwrap_or("unknown")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The Gitea arm of `maintenance maintenance-branch`: fork the
@@ -989,6 +1093,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn maintenance_branch_version_parses() {
+        match maintenance_command(&[
+            "geectl",
+            "maintenance",
+            "maintenance-branch",
+            "--package",
+            "foo",
+            "--version",
+        ]) {
+            MaintenanceCommand::MaintenanceBranch(args) => {
+                assert_eq!(args.package, "foo");
+                assert!(args.version);
+            }
+            MaintenanceCommand::MaintainedInstances(_) => panic!("wrong subcommand"),
+            MaintenanceCommand::Submit(_) => panic!("wrong subcommand"),
+        }
+    }
+
+    #[test]
+    fn version_with_live_is_refused() {
+        let err =
+            refuse_version_with_live(true, true).expect_err("--version with --live must fail");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("--version"));
+        assert!(refuse_version_with_live(true, false).is_ok());
+        assert!(refuse_version_with_live(false, true).is_ok());
+    }
+
+    #[test]
+    fn versions_text_renders_version_and_unknown() {
+        let text = render_versions_text(
+            "foo",
+            &fixture_instances(),
+            &[Some("9.1".to_string()), None],
+        );
+        assert_eq!(
+            text,
+            "openSUSE:Leap:15.6:Update/foo (version: 9.1)\nopenSUSE:Leap:15.5:Update/foo (version: unknown)"
+        );
+        assert_eq!(
+            render_versions_text("foo", &[], &[]),
+            "no maintained instances for foo"
+        );
+    }
+
+    #[test]
+    fn instance_version_json_carries_the_version() {
+        let instances = fixture_instances();
+        let record = instance_version_json(&instances[0], Some("9.1"));
+        assert_eq!(record["source_project"], "openSUSE:Leap:15.6:Update");
+        assert_eq!(record["source_package"], "foo");
+        assert_eq!(record["version"], "9.1");
+        assert_eq!(
+            record["target_project"],
+            "home:alice:branches:OBS_Maintained:foo"
+        );
+        let record = instance_version_json(&instances[1], None);
+        assert_eq!(record["version"], Value::Null);
+    }
+
     /// A `BranchArgs` naming a valid OBS branch: each backend
     /// error test varies one field from it.
     fn obs_branch_args() -> BranchArgs {
@@ -999,6 +1164,7 @@ mod tests {
             attribute: None,
             update_project_attribute: None,
             target_project: None,
+            version: false,
         }
     }
 
@@ -1012,6 +1178,7 @@ mod tests {
             attribute: None,
             update_project_attribute: None,
             target_project: None,
+            version: false,
         }
     }
 
@@ -1047,6 +1214,11 @@ mod tests {
         let err = branch_backend(&args).expect_err("an OBS flag on a Gitea branch must fail");
         assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(err.to_string().contains("--update-project-attribute"));
+        let mut args = gitea_branch_args();
+        args.version = true;
+        let err = branch_backend(&args).expect_err("an OBS flag on a Gitea branch must fail");
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
+        assert!(err.to_string().contains("--version"));
     }
 
     #[test]

@@ -613,9 +613,11 @@ pub enum OscCommand {
         /// plan instead of the mutation).
         #[arg(long)]
         dryrun: bool,
-        /// Hidden unmapped flags.
-        #[arg(long, hide = true)]
+        /// Print the version of the maintained package (a
+        /// read-only form: never branches).
+        #[arg(long)]
         version: bool,
+        /// Hidden unmapped flags.
         #[arg(long, hide = true)]
         noaccess: bool,
         #[arg(long, hide = true)]
@@ -1097,10 +1099,6 @@ pub fn translate(cli: &OscCli, ctx: &OscContext<'_>) -> Result<OscPlan, GeectlEr
             noaccess,
             nodevelproject,
         } => {
-            refuse_if(
-                *version,
-                "mbranch --version prints the maintained package's version; geectl has no read for it — list with `maintained`, then read the spec",
-            )?;
             refuse_if(*noaccess, "hidden maintenance projects are not shimmed")?;
             refuse_if(
                 *nodevelproject,
@@ -1140,8 +1138,16 @@ pub fn translate(cli: &OscCli, ctx: &OscContext<'_>) -> Result<OscPlan, GeectlEr
                 argv.push("--update-project-attribute".to_string());
                 argv.push(update.clone());
             }
-            let branch = geectl_argv(argv, live && !dryrun, instance.clone());
-            if *checkout {
+            if *version {
+                argv.push("--version".to_string());
+            }
+            // `--version` is a read-only form: it prints the
+            // version and never branches, so it forces the dry-run
+            // path, and the checkout composition never applies —
+            // like osc, where the version only prints in the
+            // dry-run listing.
+            let branch = geectl_argv(argv, live && !dryrun && !version, instance.clone());
+            if *checkout && !version {
                 steps.push(OscStep::BranchThenCheckout {
                     branch,
                     live: live && !dryrun,
@@ -2295,6 +2301,44 @@ mod tests {
     }
 
     #[test]
+    fn mbranch_version_maps_to_the_read_form() {
+        let cli = parse(&["osc", "mbranch", "foo", "--version"]);
+        let plan = translate(&cli, &ctx(&[], &no_wc)).unwrap();
+        // No `--live`: the version form is a read-only print,
+        // never a branch.
+        assert_eq!(
+            to_std(run_step(&plan)),
+            [
+                "geectl",
+                "maintenance",
+                "maintenance-branch",
+                "--package",
+                "foo",
+                "--version",
+            ]
+        );
+    }
+
+    #[test]
+    fn mbranch_version_ignores_checkout() {
+        let cli = parse(&["osc", "mbranch", "foo", "--version", "-c"]);
+        let plan = translate(&cli, &ctx(&[], &no_wc)).unwrap();
+        // A plain run step, never the branch-then-checkout
+        // composition: the version only prints, nothing branches.
+        assert_eq!(
+            to_std(run_step(&plan)),
+            [
+                "geectl",
+                "maintenance",
+                "maintenance-branch",
+                "--package",
+                "foo",
+                "--version",
+            ]
+        );
+    }
+
+    #[test]
     fn maintained_and_sm_list() {
         for verb in ["maintained", "sm"] {
             let cli = parse(&["osc", verb, "foo"]);
@@ -2638,7 +2682,6 @@ mod tests {
                 "not shimmed",
             ),
             (&["osc", "lbl", "R", "A", "-s"], "directly"),
-            (&["osc", "mbranch", "foo", "--version"], "no read for it"),
             (&["osc", "mbranch", "foo", "--noaccess"], "not shimmed"),
             (
                 &[

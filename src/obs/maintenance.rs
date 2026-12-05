@@ -400,6 +400,47 @@ impl<'a> ObsClient<'a> {
         })
     }
 
+    /// The Version of `package` in `project`, from the source
+    /// revision (`GET /source/<project>/<package>?view=info`):
+    /// the `version` attribute of the `<sourceinfo>` element —
+    /// the same read `osc mbranch --version` makes per maintained
+    /// instance. None when the server reports no version (the
+    /// attribute absent, empty, or `unknown`): a package with no
+    /// spec carries no version. A missing `<sourceinfo>` element
+    /// is a server error, never a silent None; a 404 propagates —
+    /// the caller listed the instance, so a vanished source is
+    /// inconsistent state, not an absent version.
+    pub fn source_version(
+        &self,
+        project: &str,
+        package: &str,
+    ) -> Result<Option<String>, GeectlError> {
+        for (label, value) in [("project", project), ("package", package)] {
+            if !valid_obs_name(value) {
+                return Err(GeectlError::new(
+                    ErrorKind::InvalidInput,
+                    format!("invalid OBS {label} name: {value:?}"),
+                ));
+            }
+        }
+        let url = build_url(
+            &self.base,
+            &["source", project, package],
+            &[("view", "info")],
+        );
+        let body = self.http.get_with(&url, &self.credentials)?;
+        let element = find_element_tag(&body, "sourceinfo").ok_or_else(|| {
+            GeectlError::new(
+                ErrorKind::ServerError,
+                format!("unexpected OBS sourceinfo response for {project}/{package}"),
+            )
+        })?;
+        Ok(match tag_attr(element, "version") {
+            Some(version) if !version.is_empty() && version != "unknown" => Some(version),
+            _ => None,
+        })
+    }
+
     /// Branch `package` into its maintenance branch project and
     /// return where it landed. A mutation: the package name is
     /// validated first, then the DryRun guard — in dry-run nothing is
@@ -555,6 +596,107 @@ mod tests {
                 .unwrap(),
             Vec::<MaintainedInstance>::new()
         );
+    }
+
+    /// The sourceinfo URL for `foo` in the 15.6 update project:
+    /// the key every `source_version` test reads.
+    const SOURCEINFO_URL: &str =
+        "https://api.opensuse.org/source/openSUSE:Leap:15.6:Update/foo?view=info";
+
+    fn sourceinfo_body(version: &str) -> String {
+        format!(
+            "<sourceinfo project=\"openSUSE:Leap:15.6:Update\" package=\"foo\" srcmd5=\"abc\" verifymd5=\"abc\" rev=\"1\" vrev=\"1\" version=\"{version}\" filename=\"foo.spec\"/>"
+        )
+    }
+
+    #[test]
+    fn source_version_reads_the_version_attribute() {
+        let http = FakeHttp::new().with_get(SOURCEINFO_URL, &sourceinfo_body("9.1"));
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        assert_eq!(
+            client
+                .source_version("openSUSE:Leap:15.6:Update", "foo")
+                .unwrap(),
+            Some("9.1".to_string())
+        );
+        // The read is authenticated: the maintained instances it
+        // versions may be hidden from the public read.
+        let gets = http.get_calls();
+        assert_eq!(gets.len(), 1);
+        assert_eq!(gets[0].0, SOURCEINFO_URL);
+        assert!(gets[0].1);
+    }
+
+    #[test]
+    fn source_version_unknown_is_none() {
+        let http = FakeHttp::new().with_get(SOURCEINFO_URL, &sourceinfo_body("unknown"));
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        assert_eq!(
+            client
+                .source_version("openSUSE:Leap:15.6:Update", "foo")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn source_version_missing_attribute_is_none() {
+        let http = FakeHttp::new().with_get(
+            SOURCEINFO_URL,
+            "<sourceinfo project=\"openSUSE:Leap:15.6:Update\" package=\"foo\" srcmd5=\"abc\" rev=\"1\"/>",
+        );
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        assert_eq!(
+            client
+                .source_version("openSUSE:Leap:15.6:Update", "foo")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn source_version_empty_version_is_none() {
+        let http = FakeHttp::new().with_get(SOURCEINFO_URL, &sourceinfo_body(""));
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        assert_eq!(
+            client
+                .source_version("openSUSE:Leap:15.6:Update", "foo")
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn source_version_not_found_propagates() {
+        // A 404 propagates — the caller listed the instance, so a
+        // vanished source is inconsistent state, never an absent
+        // version.
+        let http = FakeHttp::new().with_get_error(SOURCEINFO_URL, ErrorKind::NotFound);
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        let err = client
+            .source_version("openSUSE:Leap:15.6:Update", "foo")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn source_version_missing_sourceinfo_is_a_server_error() {
+        let http = FakeHttp::new().with_get(SOURCEINFO_URL, "<collection></collection>");
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        let err = client
+            .source_version("openSUSE:Leap:15.6:Update", "foo")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ServerError);
+    }
+
+    #[test]
+    fn source_version_rejects_an_invalid_name() {
+        let http = FakeHttp::new();
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        let err = client
+            .source_version("openSUSE:Leap:15.6:Update", "foo bar")
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]
