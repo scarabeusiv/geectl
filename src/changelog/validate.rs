@@ -1298,31 +1298,12 @@ fn check_target_rules(
         });
     }
 
-    // The target package does not exist at all: a new package, and
-    // the diff-based rules have nothing to compare against.
-    let target_exists = !target.files.is_empty();
-    if !target_exists {
-        for (rule, reason) in [
-            (
-                Rule::PatchesMentionedInChangelog,
-                "target package does not exist (new package) — factory-auto skips this check",
-            ),
-            (
-                Rule::EntrySequence,
-                "target package does not exist (new package) — no target newest entry",
-            ),
-            (
-                Rule::ChangesFileFormat,
-                "target package does not exist (new package) — no older entries to compare",
-            ),
-        ] {
-            report.skipped.push(Skipped {
-                rule,
-                reason: reason.to_string(),
-            });
-        }
-        return;
-    }
+    // A target that exists but is empty is not a new package:
+    // the fetch returns None for a missing target, and the
+    // no-target arm skips then — so a snapshot here means the
+    // target exists. The rules below degrade to their no-pair
+    // skips on an empty target, except PatchesMentionedInChangelog,
+    // which flags every added patch, like changes-patches.sh.
 
     // PatchesMentionedInChangelog: every patch added or removed appears as a substring in an
     // added or removed line of the `.changes` diff. Exempt when the
@@ -1533,14 +1514,9 @@ fn check_spec_change_coverage(
     target_parsed: &Parsed,
     report: &mut ValidationReport,
 ) {
-    if target.files.is_empty() {
-        report.skipped.push(Skipped {
-            rule: Rule::SpecChangeCoverage,
-            reason: "target package does not exist (new package) — no spec diff to cover"
-                .to_string(),
-        });
-        return;
-    }
+    // No early return on an empty target: a snapshot means the
+    // target exists, and the pair loop below degrades to the
+    // no-pair skip when no .changes file has a spec on both sides.
     let mut any_pair = false;
     // `baselibs.conf` is a package-level fact, not a per-file one:
     // its presence check runs once over all new entries' bodies,
@@ -1736,14 +1712,9 @@ fn check_entry_claims(
     target_parsed: &Parsed,
     report: &mut ValidationReport,
 ) {
-    if target.files.is_empty() {
-        report.skipped.push(Skipped {
-            rule: Rule::EntryClaimsMatchDiff,
-            reason: "target package does not exist (new package) — no diff to check claims against"
-                .to_string(),
-        });
-        return;
-    }
+    // No early return on an empty target: a snapshot means the
+    // target exists, and the pair loop below degrades to the
+    // no-pair skip when no .changes file has a spec on both sides.
     let mut any_pair = false;
     for (name, file) in &parsed.changes {
         let Some(target_file) = target_parsed.changes.get(name) else {
@@ -2975,18 +2946,15 @@ pub(crate) fn has_version_delta(local: &PackageSnapshot, target: &PackageSnapsho
 /// `release` instead.
 fn check_release_coverage(
     parsed: &Parsed,
-    target: &PackageSnapshot,
+    _target: &PackageSnapshot,
     target_parsed: &Parsed,
     releases: Option<&UpstreamReleases>,
     report: &mut ValidationReport,
 ) {
-    if target.files.is_empty() {
-        report.skipped.push(Skipped {
-            rule: Rule::UpstreamReleases,
-            reason: "target package does not exist (new package) — no range to check".to_string(),
-        });
-        return;
-    }
+    // No early return on an empty target: a snapshot means the
+    // target exists, and the pair loop below degrades to the
+    // no-pair skip when no .changes file has a readable Version
+    // on both sides.
     let mut any_pair = false;
     for pair in release_pairs(parsed, target_parsed) {
         let (old, new) = match (pair.old, pair.new) {
@@ -4291,6 +4259,67 @@ mod tests {
     }
 
     #[test]
+    fn target_rules_empty_existing_target_flags_added_patches() {
+        // An existing-but-empty target is not a new package:
+        // the fetch returns None for a missing target, so a
+        // snapshot here means the target exists. Every added
+        // patch is unmentioned, like changes-patches.sh on the
+        // same pair; the pair-based rules have no target pair
+        // to compare and skip with their no-pair reasons.
+        let target = snapshot(&[]);
+        let local_spec = SPEC.replace(
+            "Patch0:         fix-crash.patch",
+            "Patch0:         new.patch",
+        );
+        let local = snapshot(&[
+            ("foo.spec", &local_spec),
+            (
+                "foo.changes",
+                &changes_file("- Update to 2.0", "- Initial package"),
+            ),
+            ("foo-2.0.tar.gz", "binary"),
+            ("new.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let patches_mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(
+            patches_mentioned.len(),
+            1,
+            "findings: {:?}",
+            report.findings
+        );
+        assert!(
+            patches_mentioned[0].message.contains("new.patch"),
+            "{}",
+            patches_mentioned[0].message
+        );
+        assert!(
+            !report
+                .skipped
+                .iter()
+                .any(|s| s.reason.contains("new package")),
+            "skipped: {:?}",
+            report.skipped
+        );
+        assert!(report
+            .skipped
+            .iter()
+            .any(|s| s.rule == Rule::SpecChangeCoverage
+                && s.reason
+                    .contains("no .changes file with a spec in both snapshots")));
+        assert!(report
+            .skipped
+            .iter()
+            .any(|s| s.rule == Rule::EntryClaimsMatchDiff
+                && s.reason
+                    .contains("no .changes file with a spec in both snapshots")));
+    }
+
+    #[test]
     fn target_rules_old_entries_must_match_after_normalization() {
         let target = snapshot(&[
             ("foo.spec", SPEC),
@@ -4532,7 +4561,10 @@ mod tests {
 
     #[test]
     fn new_package_skips_the_diff_rules() {
-        let target = PackageSnapshot::default();
+        // A genuinely new package has no target at all: the
+        // fetch returns None, and the no-target arm skips the
+        // target-relative rules. An empty snapshot is an
+        // existing-but-empty target, not a new package.
         let local = snapshot(&[
             ("foo.spec", SPEC),
             (
@@ -4541,7 +4573,7 @@ mod tests {
             ),
             ("foo-2.0.tar.gz", "binary"),
         ]);
-        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let report = validate(&local, None, &ValidateOptions::default());
         assert!(report
             .skipped
             .iter()
@@ -7006,6 +7038,11 @@ mod tests {
 
     #[test]
     fn upstream_releases_skips_for_a_new_package() {
+        // A genuinely new package has no target at all: the
+        // fetch returns None for a missing target, and the
+        // no-target arm skips the target-relative rules. An
+        // empty snapshot is an existing-but-empty target, not
+        // a new package.
         let local = snapshot(&[
             ("foo.spec", SPEC),
             (
@@ -7013,13 +7050,12 @@ mod tests {
                 &changes_file("- Update to 2.0", "- Initial package"),
             ),
         ]);
-        let target = snapshot(&[]);
-        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let report = validate(&local, None, &ValidateOptions::default());
         assert!(
             report
                 .skipped
                 .iter()
-                .any(|s| s.rule == Rule::UpstreamReleases && s.reason.contains("new package")),
+                .any(|s| s.rule == Rule::UpstreamReleases && s.reason.contains("no target given")),
             "skipped: {:?}",
             report.skipped
         );
