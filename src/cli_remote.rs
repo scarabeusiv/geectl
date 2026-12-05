@@ -6136,32 +6136,36 @@ fn render_package_meta(meta: &PackageMeta) -> String {
 }
 
 /// Confirm the package reports git-backed and tracks `branch`,
-/// by reading the package's `_scmsync.obsinfo` — the server's
-/// record, not the URL just written. The obsinfo read takes
+/// by re-reading the package meta and the package's
+/// `_scmsync.obsinfo` — the server's records, not the URL just
+/// written. The meta is read first: its `<scmsync>` is the wired
+/// repo, while the obsinfo URL is the last synced repo — the
+/// backend rewrites obsinfo on every sync, so a concurrent
+/// convert's sync lets the loser pass the obsinfo check against
+/// its own snapshot. Two converts of one package pass the
+/// pre-wire re-check together, and the second wire overwrites
+/// the first, so the convert whose repo is not the wired one
+/// fails here — once the winner's wire has landed — instead of
+/// reporting success for a repo the package does not sync from.
+/// A loser whose confirm meta read completes before the winner's
+/// wire lands still succeeds, so exactly one wins in practice,
+/// not by construction: the window is the sync lag against the
+/// push time, since the backend must sync the loser before the
+/// winner finishes its push and wire. The obsinfo read takes
 /// `None` for the meta scmsync on purpose: passing the written
 /// URL would short-circuit the read and return it unverified,
-/// so the branch check would never run. The re-read URL must
-/// also be the URL this convert wrote: two converts of one
-/// package pass the pre-wire re-check together, and the second
-/// wire overwrites the first, so the convert whose repo is not
-/// the wired one fails here — once the winner's wire has landed —
-/// instead of reporting success for a repo the package does not
-/// sync from. A loser whose poll tick and this re-read both
-/// complete before the winner's wire lands still succeeds, so
-/// exactly one wins in practice, not by construction: the window
-/// is the inter-wire gap against the poll interval and the sync
-/// lag. The synced commit need not be the
-/// pushed head itself: a newer commit can land between the poll
-/// breaking and this re-read, so the commit check applies the
-/// poll's `is_current` — the pushed head or a descendant of it.
-/// The URL and the commit come from one obsinfo snapshot: the
-/// commit is parsed from the same body the URL check read, never
-/// a second GET — a winner's wire landing between two reads would
-/// pass the URL check against the loser's repo and the commit
-/// check against the loser's still-synced commit. A wire landing
-/// after the single snapshot is unavoidable check-then-report,
-/// but the two-read gap closes in practice, not by
-/// construction. The commit is gated to
+/// so the branch check would never run. The synced commit need
+/// not be the pushed head itself: a newer commit can land
+/// between the poll breaking and this re-read, so the commit
+/// check applies the poll's `is_current` — the pushed head or a
+/// descendant of it. The URL and the commit come from one
+/// obsinfo snapshot: the commit is parsed from the same body the
+/// URL check read, never a second GET — a winner's wire landing
+/// between two reads would pass the URL check against the
+/// loser's repo and the commit check against the loser's
+/// still-synced commit. A wire landing after the single snapshot
+/// is unavoidable check-then-report, but the two-read gap closes
+/// in practice, not by construction. The commit is gated to
 /// a full SHA first: a non-SHA server value is malformed data,
 /// never an acceptance.
 #[allow(clippy::too_many_arguments)]
@@ -6175,6 +6179,27 @@ fn confirm_convert_sync(
     expected_scmsync: &str,
     is_current: &dyn Fn(&str) -> bool,
 ) -> Result<(), GeectlError> {
+    // The meta is the durable wire record: the backend rewrites
+    // `_scmsync.obsinfo` on every sync, so the obsinfo check
+    // below names the last synced repo, not the wired one. A meta
+    // `<scmsync>` naming another repo is the proof a concurrent
+    // convert overwrote this convert's wire. A meta without a
+    // scmsync falls through to the obsinfo checks, which fail
+    // closed when no sync record names this convert's repo.
+    if let Some(url) = client
+        .package_meta_authenticated(project, package)?
+        .scmsync
+        .filter(|url| !url.trim().is_empty())
+    {
+        if url != expected_scmsync {
+            return Err(GeectlError::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "package {project}/{package} became git-backed while converting (scmsync: {url}); nothing to convert"
+                ),
+            ));
+        }
+    }
     let body = match client.package_scmsync_with_obsinfo(None, project, package)? {
         Some((url, body)) => {
             if url != expected_scmsync {
@@ -16890,12 +16915,23 @@ mod tests {
         )
     }
 
+    fn convert_meta_body(scmsync: &str) -> String {
+        format!(
+            "<package name=\"foo\" project=\"home:alice\"><title>Foo</title><scmsync>{scmsync}</scmsync></package>"
+        )
+    }
+
     #[test]
     fn confirm_convert_sync_accepts_the_tracked_branch() {
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         confirm_convert_sync(
             &obs,
@@ -16912,10 +16948,15 @@ mod tests {
 
     #[test]
     fn confirm_convert_sync_refuses_a_branch_mismatch() {
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("other")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("other")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         let err = confirm_convert_sync(
             &obs,
@@ -16938,10 +16979,15 @@ mod tests {
 
     #[test]
     fn confirm_convert_sync_refuses_a_missing_scmsync_record() {
-        let http = FakeHttp::new().with_get_error(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            ErrorKind::NotFound,
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get_error(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                ErrorKind::NotFound,
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         let err = confirm_convert_sync(
             &obs,
@@ -16966,10 +17012,15 @@ mod tests {
         // The plain `url#branch` shape: the backend writes
         // `revision: main` and no `trackingbranch:` line, so the
         // revision names the tracked branch.
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", None),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", None),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         confirm_convert_sync(
             &obs,
@@ -16986,7 +17037,11 @@ mod tests {
 
     #[test]
     fn confirm_convert_sync_refuses_a_revision_branch_mismatch() {
-        let http = FakeHttp::new().with_get(
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#other"),
+            ).with_get(
             "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
             "mtime: 1\ncommit: abcdef1234567890abcdef1234567890abcdef12\nurl: https://example.com/foo\nrevision: other\n",
         );
@@ -17015,7 +17070,11 @@ mod tests {
         // A pinned revision with no trackingbranch names no branch,
         // so the branch check is skipped and the commit check — the
         // synced commit is the pushed head — is the proof.
-        let http = FakeHttp::new().with_get(
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#abcdef1234567890abcdef1234567890abcdef12"),
+            ).with_get(
             "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
             "mtime: 1\ncommit: abcdef1234567890abcdef1234567890abcdef12\nurl: https://example.com/foo\nrevision: abcdef1234567890abcdef1234567890abcdef12\n",
         );
@@ -17035,10 +17094,15 @@ mod tests {
 
     #[test]
     fn confirm_convert_sync_refuses_a_commit_mismatch() {
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("1111111111111111111111111111111111111111", Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("1111111111111111111111111111111111111111", Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         let err = confirm_convert_sync(
             &obs,
@@ -17065,10 +17129,15 @@ mod tests {
         // check, so a descendant of the pushed head passes.
         let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let newer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body(newer, Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body(newer, Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         confirm_convert_sync(
             &obs,
@@ -17089,10 +17158,15 @@ mod tests {
         // never be accepted, even by a permissive currency check —
         // the SHA gate, not the check, rejects it.
         let head = "abcdef1234567890abcdef1234567890abcdef12";
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("main", Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("main", Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         let err = confirm_convert_sync(
             &obs,
@@ -17118,7 +17192,11 @@ mod tests {
         // together and the second wire overwrites the first: the
         // convert whose repo is not the wired one must fail here,
         // naming the wired repo, instead of reporting success.
-        let http = FakeHttp::new().with_get(
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            ).with_get(
             "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
             "mtime: 1\ncommit: abcdef1234567890abcdef1234567890abcdef12\nurl: https://example.com/other\nrevision: main\n",
         );
@@ -17151,7 +17229,11 @@ mod tests {
         // The URL check runs before the branch check: a re-read
         // URL naming another branch is a different wire, not a
         // branch mismatch on this convert's wire.
-        let http = FakeHttp::new().with_get(
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            ).with_get(
             "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
             "mtime: 1\ncommit: abcdef1234567890abcdef1234567890abcdef12\nurl: https://example.com/foo\nrevision: other\n",
         );
@@ -17186,10 +17268,15 @@ mod tests {
         // the URL check and the commit check, so the loser passes
         // the URL against its own repo and the commit against its
         // still-synced commit.
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         confirm_convert_sync(
             &obs,
@@ -17223,10 +17310,15 @@ mod tests {
         let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let newer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let unrelated = "1111111111111111111111111111111111111111";
-        let http = FakeHttp::new().with_get(
-            "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
-            &convert_obsinfo_body(unrelated, Some("main")),
-        );
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/foo#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body(unrelated, Some("main")),
+            );
         let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
         let err = confirm_convert_sync(
             &obs,
@@ -17250,5 +17342,74 @@ mod tests {
                 .contains("neither the pushed head bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
             "the message must not call the synced head the pushed head; error: {err}"
         );
+    }
+
+    #[test]
+    fn confirm_convert_sync_refuses_when_the_meta_wire_names_another_repo() {
+        // The backend rewrites `_scmsync.obsinfo` on every sync, so
+        // two racing converts each confirm against the snapshot
+        // naming their own repo: the obsinfo check passes for both.
+        // The meta `<scmsync>` is the durable wire record — the
+        // last wire wins there — so a meta naming another repo is
+        // the proof this convert lost, whatever the last sync wrote.
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                &convert_meta_body("https://example.com/other#main"),
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
+            );
+        let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        let err = confirm_convert_sync(
+            &obs,
+            "home:alice",
+            "foo",
+            "main",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "https://example.com/foo#main",
+            &|commit| commit == "abcdef1234567890abcdef1234567890abcdef12",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(
+            err.to_string()
+                .contains("became git-backed while converting"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            err.to_string().contains("https://example.com/other#main"),
+            "the refusal must name the wired repo; error: {err}"
+        );
+    }
+
+    #[test]
+    fn confirm_convert_sync_accepts_a_meta_without_a_scmsync() {
+        // A meta without a `<scmsync>` element is not a wire to
+        // another repo: the obsinfo checks below still decide, so a
+        // sync record naming this convert's repo confirms.
+        let http = FakeHttp::new()
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_meta",
+                "<package name=\"foo\" project=\"home:alice\"><title>Foo</title></package>",
+            )
+            .with_get(
+                "https://api.opensuse.org/source/home:alice/foo/_scmsync.obsinfo",
+                &convert_obsinfo_body("abcdef1234567890abcdef1234567890abcdef12", Some("main")),
+            );
+        let obs = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        confirm_convert_sync(
+            &obs,
+            "home:alice",
+            "foo",
+            "main",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "https://example.com/foo#main",
+            &|commit| commit == "abcdef1234567890abcdef1234567890abcdef12",
+        )
+        .unwrap();
     }
 }
