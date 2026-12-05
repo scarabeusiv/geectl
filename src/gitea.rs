@@ -2624,6 +2624,7 @@ impl<'a> GiteaClient<'a> {
                     ),
                 )
                 .with_creation_proven()
+                .with_status_opt(err.status())
             })?
         } else {
             created
@@ -5350,7 +5351,8 @@ impl<'a> GiteaClient<'a> {
                                 format!(
                                     "{fork_err} (and deleting the just-created test project {target} failed: {delete_err})"
                                 ),
-                            ));
+                            )
+                            .with_status_opt(fork_err.status()));
                         }
                     }
                 }
@@ -5609,7 +5611,8 @@ impl<'a> GiteaClient<'a> {
                             format!(
                                 "{create_err} (and deleting the just-created maintenance branch project {target_project} failed: {delete_err})"
                             ),
-                        ));
+                        )
+                        .with_status_opt(create_err.status()));
                     }
                 }
                 return Err(create_err);
@@ -5885,7 +5888,8 @@ impl<'a> GiteaClient<'a> {
                                         format!(
                                             "{wait_err} (and deleting the just-created {kind} {target} failed: {delete_err})"
                                         ),
-                                    ));
+                                    )
+                                    .with_status_opt(wait_err.status()));
                                 }
                                 return Err(wait_err);
                             }
@@ -8446,6 +8450,43 @@ mod tests {
                 "https://src.opensuse.org/api/v1/repos/pool/new-package".to_string(),
                 true
             )]
+        );
+    }
+
+    #[test]
+    fn repo_create_from_template_read_back_failure_keeps_the_typed_status() {
+        // The generate 201 leaves the default branch empty, so the
+        // repo is read back — and the read fails with a 403: the
+        // wrapped error keeps the typed status instead of dropping
+        // it, so a downstream status check sees the 403.
+        let http = FakeHttp::new()
+            .with_post(
+                "https://src.opensuse.org/api/v1/repos/pool/new_package/generate",
+                &repo_json_branch("pool", "new-package", None, "", false),
+            )
+            .with_get_error_status(
+                "https://src.opensuse.org/api/v1/repos/pool/new-package",
+                ErrorKind::AuthFailed,
+                403,
+            );
+        let err = client(&http)
+            .repo_create_from_template(
+                "pool",
+                "new_package",
+                "pool",
+                "new-package",
+                &RepoCreateFromTemplateOptions::default(),
+                &DryRun::new(false),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AuthFailed);
+        assert_eq!(err.status(), Some(403));
+        assert!(err.creation_proven());
+        assert!(
+            err.context
+                .contains("could not be read back after creation"),
+            "got {}",
+            err.context
         );
     }
 

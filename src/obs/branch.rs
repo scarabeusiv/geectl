@@ -643,6 +643,7 @@ impl<'a> ObsClient<'a> {
                                     target_package = result.target_package,
                                 ),
                             )
+                            .with_status_opt(err.status())
                         })?;
                     result.rpmcrab = Some(inject);
                 }

@@ -7015,6 +7015,7 @@ fn team_setup_error(team: &str, org: &str, repo: &str, err: &GeectlError) -> Gee
             "conversion failed while setting up team {team} for Gitea repository {org}/{repo}: {err}; delete the repository {org}/{repo} and re-run with the same --repo (a re-run with the same --repo retries the team setup; a different --repo creates a second team and leaves the first team as it was)"
         ),
     )
+    .with_status_opt(err.status())
 }
 
 /// The failure of a team-setup step after the team is resolved:
@@ -7038,6 +7039,7 @@ fn team_setup_failure(
             },
         ),
     )
+    .with_status_opt(err.status())
 }
 
 /// Create (or reuse) the maintainers team for the new repo and

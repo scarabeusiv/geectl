@@ -1838,7 +1838,8 @@ fn pool_create_generate_error(
             format!(
                 "Gitea repository {org}/{package} already exists: {err}; delete the repository and re-run"
             ),
-        );
+        )
+        .with_status_opt(err.status());
     }
     // A read-back failure already proves the repo was created and
     // already carries the remedy — return it as-is, never wrap it
@@ -1858,7 +1859,8 @@ fn pool_create_generate_error(
                 "creation failed after creating Gitea repository {}: {err}; delete the repository and re-run",
                 existing.full_name
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
         // A probe that finds no repo proves nothing was created,
         // so the original error stands; any other probe failure
         // leaves the outcome unknown, and the repo may exist.
@@ -1868,7 +1870,8 @@ fn pool_create_generate_error(
             format!(
                 "creation failed for Gitea repository {org}/{package} and the repository could not be probed: {err}; the repository may have been created — delete it if it exists and re-run"
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
     }
 }
 
@@ -1957,7 +1960,8 @@ fn pool_create_wire_error(
                 "creation failed after creating Gitea repository {} and OBS package {project}/{package}: {err}; delete the repository and the package and re-run",
                 created.full_name
             ),
-        );
+        )
+        .with_status_opt(err.status());
     }
     match obs.package_meta_authenticated(project, package) {
         Ok(_) => GeectlError::new(
@@ -1966,28 +1970,32 @@ fn pool_create_wire_error(
                 "creation failed after creating Gitea repository {}: OBS package {project}/{package} exists: {err}; delete the repository and the package and re-run",
                 created.full_name
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
         Err(probe_err) if probe_err.kind() == ErrorKind::NotFound => GeectlError::new(
             err.kind(),
             format!(
                 "creation failed after creating Gitea repository {}: {err}; delete the repository and re-run",
                 created.full_name
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
         Err(_) if package_maybe_created => GeectlError::new(
             err.kind(),
             format!(
                 "creation failed after creating Gitea repository {}: {err}; the OBS package {project}/{package} may have been created — delete the repository and the package if it exists and re-run",
                 created.full_name
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
         Err(_) => GeectlError::new(
             err.kind(),
             format!(
                 "creation failed after creating Gitea repository {}: {err}; delete the repository and re-run",
                 created.full_name
             ),
-        ),
+        )
+        .with_status_opt(err.status()),
     }
 }
 
@@ -2156,10 +2164,13 @@ fn pool_create_wire_and_verify(
     // error says so: a probe from the caller cannot prove it when
     // the same read keeps failing.
     let meta = obs.package_meta_authenticated(project, package).map_err(|err| {
-        PoolCreateWireFailure::package_created(GeectlError::new(
-            err.kind(),
-            format!("package {project}/{package} was created but its verification read failed: {err}"),
-        ))
+        PoolCreateWireFailure::package_created(
+            GeectlError::new(
+                err.kind(),
+                format!("package {project}/{package} was created but its verification read failed: {err}"),
+            )
+            .with_status_opt(err.status()),
+        )
     })?;
     // The meta read succeeded, so the package provably exists:
     // both mismatch arms carry that, so a failed probe downstream
@@ -2892,6 +2903,27 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
         assert!(http.post_calls().is_empty());
         assert!(http.put_calls().is_empty());
+    }
+
+    #[test]
+    fn pool_create_generate_error_keeps_the_typed_status_when_the_probe_finds_the_repo() {
+        // The generate failed with a 403, but the probe finds the
+        // repo already created: the rebuilt error keeps the typed
+        // status instead of dropping it.
+        let http = FakeHttp::new().with_get(
+            "https://example.com/api/v1/repos/pool/new-package",
+            &pool_created_repo_body(),
+        );
+        let (_obs, gitea) = pool_clients(&http);
+        let err = GeectlError::new(ErrorKind::AuthFailed, "canned 403").with_status(403);
+        let rebuilt = pool_create_generate_error(&gitea, "pool", "new-package", err);
+        assert_eq!(rebuilt.kind(), ErrorKind::AuthFailed);
+        assert_eq!(rebuilt.status(), Some(403));
+        assert!(
+            rebuilt.context.contains("creation failed after creating"),
+            "got {}",
+            rebuilt.context
+        );
     }
 
     #[test]

@@ -4089,7 +4089,8 @@ impl<'a> SrFiling<'a> {
                             err.context,
                             remaining.join(", ")
                         ),
-                    ));
+                    )
+                    .with_status_opt(err.status()));
                 }
             }
         }
@@ -4167,7 +4168,7 @@ impl<'a> SrFiling<'a> {
                 foreign.join(", ")
             ));
         }
-        GeectlError::new(err.kind(), message)
+        GeectlError::new(err.kind(), message).with_status_opt(err.status())
     }
 
     /// Re-verify each foreign id at report time: an incident that

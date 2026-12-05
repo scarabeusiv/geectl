@@ -598,6 +598,15 @@ impl GeectlError {
         self
     }
 
+    /// Attach the HTTP status when there is one; `None` leaves
+    /// the error without a recorded status. The shape
+    /// error-wrapping call sites use to carry a wrapped error's
+    /// status through a new context.
+    pub fn with_status_opt(mut self, status: Option<u16>) -> Self {
+        self.status = status;
+        self
+    }
+
     /// The HTTP status that produced this error, when recorded.
     pub fn status(&self) -> Option<u16> {
         self.status
@@ -855,6 +864,14 @@ mod tests {
         let kept = bare.with_remediation_opt(None);
         assert_eq!(kept.remediation(), ErrorKind::InvalidInput.remediation());
         assert!(kept.remediation_opt().is_none());
+    }
+
+    #[test]
+    fn with_status_opt_carries_a_status_and_keeps_none() {
+        let err = GeectlError::new(ErrorKind::AuthFailed, "forbidden").with_status_opt(Some(403));
+        assert_eq!(err.status(), Some(403));
+        let bare = GeectlError::new(ErrorKind::AuthFailed, "forbidden").with_status_opt(None);
+        assert_eq!(bare.status(), None);
     }
 
     #[test]

@@ -117,6 +117,7 @@ pub(crate) struct FakeHttp {
     gets: Mutex<HashMap<String, String>>,
     get_sequences: Mutex<HashMap<String, VecDeque<String>>>,
     get_errors: Mutex<HashMap<String, ErrorKind>>,
+    get_error_statuses: Mutex<HashMap<String, (ErrorKind, u16)>>,
     get_error_sequences: Mutex<HashMap<String, VecDeque<ErrorKind>>>,
     get_error_texts: Mutex<HashMap<String, (ErrorKind, String)>>,
     /// The canned event-stream body for `get_event_stream`.
@@ -181,6 +182,7 @@ impl FakeHttp {
             gets: Mutex::new(HashMap::new()),
             get_sequences: Mutex::new(HashMap::new()),
             get_errors: Mutex::new(HashMap::new()),
+            get_error_statuses: Mutex::new(HashMap::new()),
             get_error_sequences: Mutex::new(HashMap::new()),
             get_error_texts: Mutex::new(HashMap::new()),
             event_stream: Mutex::new(None),
@@ -271,6 +273,18 @@ impl FakeHttp {
             .lock()
             .unwrap()
             .insert(url.to_string(), kind);
+        self
+    }
+
+    /// Answer GETs of `url` with this error carrying this HTTP
+    /// status: the GET twin of `with_post_error_status` — lets a
+    /// test model a read-back that fails with a 403 rather than
+    /// a bare kind.
+    pub(crate) fn with_get_error_status(self, url: &str, kind: ErrorKind, status: u16) -> Self {
+        self.get_error_statuses
+            .lock()
+            .unwrap()
+            .insert(url.to_string(), (kind, status));
         self
     }
 
@@ -784,6 +798,11 @@ impl HttpClient for FakeHttp {
         }
         if let Some((kind, message)) = self.get_error_texts.lock().unwrap().get(url).cloned() {
             return Err(GeectlError::new(kind, message));
+        }
+        if let Some((kind, status)) = self.get_error_statuses.lock().unwrap().get(url).cloned() {
+            return Err(
+                GeectlError::new(kind, format!("canned GET error for {url}")).with_status(status),
+            );
         }
         if let Some(kind) = self.get_errors.lock().unwrap().get(url).cloned() {
             return Err(GeectlError::new(
