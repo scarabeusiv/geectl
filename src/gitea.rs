@@ -3511,11 +3511,20 @@ impl<'a> GiteaClient<'a> {
 
     /// Delete a branch (`DELETE
     /// /api/v1/repos/{owner}/{repo}/branches/{branch}`): the
-    /// cleanup for a cut that landed at the wrong head. A
-    /// branch already gone is already gone, never an error —
-    /// the caller wants the branch absent, not a deletion
-    /// receipt.
-    pub fn branch_delete(&self, owner: &str, repo: &str, branch: &str) -> Result<(), GeectlError> {
+    /// cleanup for a cut that landed at the wrong head. The
+    /// caller re-reads the branch first and calls this only
+    /// while it still sits at the created head — the delete
+    /// itself never re-reads. Crate-private: it exists only
+    /// as this cleanup helper, so it takes no `DryRun`; the
+    /// caller already passed its dry-run gate. A branch
+    /// already gone is already gone, never an error — the
+    /// caller wants the branch absent, not a deletion receipt.
+    pub(crate) fn branch_delete(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<(), GeectlError> {
         validate_gitea_name(owner, "owner")?;
         validate_gitea_name(repo, "repo")?;
         validate_git_branch_name(branch)?;
@@ -3551,7 +3560,8 @@ impl<'a> GiteaClient<'a> {
     /// for. The pin is enforced by that check: the create names
     /// the source branch, and a source that moves between the
     /// read and the POST is caught by the mismatch — the cut
-    /// branch is removed and the call fails. In dry-run
+    /// branch is removed only while a re-read still finds it at
+    /// the created head, and the call fails. In dry-run
     /// the create is recorded in the plan and nothing is created
     /// — no server read runs, like `repo_create_from_template`.
     pub fn branch_create(
@@ -3686,22 +3696,56 @@ impl<'a> GiteaClient<'a> {
         if !created.commit.id.eq_ignore_ascii_case(&source_head) {
             // The source moved between the read and the POST:
             // the server cut the branch at another head. The
-            // cut branch is removed, so a retry is not blocked
-            // by the already-exists pre-check — a failed removal
-            // is reported with the mismatch, never swallowed.
-            let removed = self.branch_delete(owner, repo, branch);
-            return Err(match removed {
-                Ok(()) => GeectlError::new(
+            // cut branch is removed only while a re-read still
+            // finds it at the created head: between the create
+            // response and the delete another actor can push to
+            // the just-created branch, and deleting then would
+            // remove that work. A branch that moved is left in
+            // place, and a re-read that fails fails closed
+            // without deleting — the mismatch is reported with
+            // the outcome either way, never swallowed.
+            return Err(match self.branch_get(owner, repo, branch) {
+                Ok(current)
+                    if current
+                        .commit
+                        .id
+                        .eq_ignore_ascii_case(&created.commit.id) =>
+                {
+                    match self.branch_delete(owner, repo, branch) {
+                        Ok(()) => GeectlError::new(
+                            ErrorKind::ServerError,
+                            format!(
+                                "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; the cut branch was removed",
+                                created.commit.id
+                            ),
+                        ),
+                        Err(delete_err) => GeectlError::new(
+                            ErrorKind::ServerError,
+                            format!(
+                                "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; removing the cut branch failed: {delete_err}",
+                                created.commit.id
+                            ),
+                        ),
+                    }
+                }
+                Ok(current) => GeectlError::new(
                     ErrorKind::ServerError,
                     format!(
-                        "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; the cut branch was removed",
+                        "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; the branch has since moved to {} and was left in place",
+                        created.commit.id, current.commit.id
+                    ),
+                ),
+                Err(err) if err.kind() == ErrorKind::NotFound => GeectlError::new(
+                    ErrorKind::ServerError,
+                    format!(
+                        "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; the branch is already gone",
                         created.commit.id
                     ),
                 ),
-                Err(delete_err) => GeectlError::new(
+                Err(err) => GeectlError::new(
                     ErrorKind::ServerError,
                     format!(
-                        "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; removing the cut branch failed: {delete_err}",
+                        "unexpected Gitea branch response for {owner}/{repo}@{branch}: the server cut it at {} instead of {source_head}; re-reading the branch failed: {err}; the branch was left in place",
                         created.commit.id
                     ),
                 ),
@@ -11209,9 +11253,13 @@ mod tests {
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/main",
                 &branch_json("main", sha, "OBS bridge sync", false),
             )
-            .with_get_error(
+            .with_get_error_sequence(
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
-                ErrorKind::NotFound,
+                &[ErrorKind::NotFound],
+            )
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &branch_json("slfo-1.2", other, "OBS bridge sync", false),
             )
             .with_post(
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches",
@@ -11261,9 +11309,13 @@ mod tests {
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/main",
                 &branch_json("main", sha, "OBS bridge sync", false),
             )
-            .with_get_error(
+            .with_get_error_sequence(
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
-                ErrorKind::NotFound,
+                &[ErrorKind::NotFound],
+            )
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &branch_json("slfo-1.2", other, "OBS bridge sync", false),
             )
             .with_post(
                 "https://src.opensuse.org/api/v1/repos/pool/systemd/branches",
@@ -11292,6 +11344,127 @@ mod tests {
             "got {}",
             err.context
         );
+    }
+
+    #[test]
+    fn branch_create_wrong_head_response_moved_branch_is_left_in_place() {
+        let sha = "e490820bfabf010f5f267335067a52757aca72af2f62b02e38dad0d43a50f7aa";
+        let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let http = FakeHttp::new()
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/main",
+                &branch_json("main", sha, "OBS bridge sync", false),
+            )
+            .with_get_error_sequence(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &[ErrorKind::NotFound],
+            )
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &branch_json("slfo-1.2", moved, "OBS bridge sync", false),
+            )
+            .with_post(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches",
+                &branch_json("slfo-1.2", other, "OBS bridge sync", false),
+            );
+        let err = client(&http)
+            .branch_create(
+                "pool",
+                "systemd",
+                "slfo-1.2",
+                Some("main"),
+                &DryRun::new(false),
+            )
+            .unwrap_err();
+        // The re-read shows the branch moved on from the created
+        // head: another actor's work sits there now, so the
+        // cleanup must not delete it — the mismatch is reported
+        // and the branch is left in place.
+        assert_eq!(err.kind(), ErrorKind::ServerError);
+        assert!(err.context.contains(other), "got {}", err.context);
+        assert!(err.context.contains(sha), "got {}", err.context);
+        assert!(err.context.contains(moved), "got {}", err.context);
+        assert!(err.context.contains("left in place"), "got {}", err.context);
+        assert!(http.delete_calls().is_empty());
+    }
+
+    #[test]
+    fn branch_create_wrong_head_response_reread_failure_leaves_the_branch() {
+        let sha = "e490820bfabf010f5f267335067a52757aca72af2f62b02e38dad0d43a50f7aa";
+        let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let http = FakeHttp::new()
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/main",
+                &branch_json("main", sha, "OBS bridge sync", false),
+            )
+            .with_get_error_sequence(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &[ErrorKind::NotFound, ErrorKind::ServerError],
+            )
+            .with_post(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches",
+                &branch_json("slfo-1.2", other, "OBS bridge sync", false),
+            );
+        let err = client(&http)
+            .branch_create(
+                "pool",
+                "systemd",
+                "slfo-1.2",
+                Some("main"),
+                &DryRun::new(false),
+            )
+            .unwrap_err();
+        // The re-read fails, so the cleanup cannot verify the
+        // branch is still ours: it fails closed without
+        // deleting, and the mismatch is reported with the
+        // re-read failure.
+        assert_eq!(err.kind(), ErrorKind::ServerError);
+        assert!(err.context.contains(other), "got {}", err.context);
+        assert!(err.context.contains(sha), "got {}", err.context);
+        assert!(
+            err.context.contains("re-reading the branch failed"),
+            "got {}",
+            err.context
+        );
+        assert!(err.context.contains("left in place"), "got {}", err.context);
+        assert!(http.delete_calls().is_empty());
+    }
+
+    #[test]
+    fn branch_create_wrong_head_response_gone_branch_is_not_deleted() {
+        let sha = "e490820bfabf010f5f267335067a52757aca72af2f62b02e38dad0d43a50f7aa";
+        let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let http = FakeHttp::new()
+            .with_get(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/main",
+                &branch_json("main", sha, "OBS bridge sync", false),
+            )
+            .with_get_error_sequence(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches/slfo-1.2",
+                &[ErrorKind::NotFound, ErrorKind::NotFound],
+            )
+            .with_post(
+                "https://src.opensuse.org/api/v1/repos/pool/systemd/branches",
+                &branch_json("slfo-1.2", other, "OBS bridge sync", false),
+            );
+        let err = client(&http)
+            .branch_create(
+                "pool",
+                "systemd",
+                "slfo-1.2",
+                Some("main"),
+                &DryRun::new(false),
+            )
+            .unwrap_err();
+        // The re-read finds the branch already gone: there is
+        // nothing to remove, so the mismatch is reported and no
+        // delete runs.
+        assert_eq!(err.kind(), ErrorKind::ServerError);
+        assert!(err.context.contains(other), "got {}", err.context);
+        assert!(err.context.contains(sha), "got {}", err.context);
+        assert!(err.context.contains("already gone"), "got {}", err.context);
+        assert!(http.delete_calls().is_empty());
     }
 
     #[test]
