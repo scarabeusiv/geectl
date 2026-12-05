@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH geectl-changelog-validate 1  "geectl-changelog-validate 0.3.3" 
 .SH NAME
-geectl\-changelog\-validate \- Validate the `.changes` entries in a package directory against the sixteen rules. Local\-only by default; with `\-\-target\-project`/`\-\-target\-package` the target\-relative rules (SubmissionCarriesEntry, PatchesMentionedInChangelog, EntrySequence newest\-vs\-target, ChangesFileFormat older entries, UpstreamReleases release coverage) run against the target\*(Aqs current files. UpstreamReleases fetches the upstream release list for the local spec\*(Aqs forge or registry, only when a spec\*(Aqs Version moved up to a non\-snapshot release; a failed fetch skips the rule with a reason instead of failing the validate. EntryAuthorMatchesSubmitter compares the newest entry\*(Aqs author with the resolved submitter identity (the `changelog identity` chain); with no identity resolved the rule is skipped with a reason. SpecChangeCoverage checks spec\-only changes are covered by the new entries (target only); EntryClaimsMatchDiff checks the new entries\*(Aq claims against the diff (target only). Exits non\-zero naming the failing rule
+geectl\-changelog\-validate \- Validate the `.changes` entries in a package directory against the sixteen rules. Local\-only by default; with `\-\-target\-project`/`\-\-target\-package` the target\-relative rules (SubmissionCarriesEntry, PatchesMentionedInChangelog, EntrySequence newest\-vs\-target, ChangesFileFormat older entries, UpstreamReleases release coverage) run against the target\*(Aqs current files. `\-\-target\-git\-ref` compares against a git ref instead, and `\-\-target\-dir` against a directory holding the target\*(Aqs files; exactly one target source. UpstreamReleases fetches the upstream release list for the local spec\*(Aqs forge or registry, only when a spec\*(Aqs Version moved up to a non\-snapshot release; a failed fetch skips the rule with a reason instead of failing the validate. EntryAuthorMatchesSubmitter compares the newest entry\*(Aqs author with the resolved submitter identity (the `changelog identity` chain); with no identity resolved the rule is skipped with a reason. SpecChangeCoverage checks spec\-only changes are covered by the new entries (target only); EntryClaimsMatchDiff checks the new entries\*(Aq claims against the diff (target only). Exits non\-zero naming the failing rule
 .SH SYNOPSIS
-\fBgeectl changelog validate\fR [\fB\-\-target\-project\fR] [\fB\-\-target\-package\fR] [\fB\-\-entries\fR] [\fB\-\-git\-ref\fR] [\fB\-\-submission\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIDIR\fR] 
+\fBgeectl changelog validate\fR [\fB\-\-target\-project\fR] [\fB\-\-target\-package\fR] [\fB\-\-target\-git\-ref\fR] [\fB\-\-target\-dir\fR] [\fB\-\-entries\fR] [\fB\-\-git\-ref\fR] [\fB\-\-submission\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIDIR\fR] 
 .SH DESCRIPTION
-Validate the `.changes` entries in a package directory against the sixteen rules. Local\-only by default; with `\-\-target\-project`/`\-\-target\-package` the target\-relative rules (SubmissionCarriesEntry, PatchesMentionedInChangelog, EntrySequence newest\-vs\-target, ChangesFileFormat older entries, UpstreamReleases release coverage) run against the target\*(Aqs current files. UpstreamReleases fetches the upstream release list for the local spec\*(Aqs forge or registry, only when a spec\*(Aqs Version moved up to a non\-snapshot release; a failed fetch skips the rule with a reason instead of failing the validate. EntryAuthorMatchesSubmitter compares the newest entry\*(Aqs author with the resolved submitter identity (the `changelog identity` chain); with no identity resolved the rule is skipped with a reason. SpecChangeCoverage checks spec\-only changes are covered by the new entries (target only); EntryClaimsMatchDiff checks the new entries\*(Aq claims against the diff (target only). Exits non\-zero naming the failing rule
+Validate the `.changes` entries in a package directory against the sixteen rules. Local\-only by default; with `\-\-target\-project`/`\-\-target\-package` the target\-relative rules (SubmissionCarriesEntry, PatchesMentionedInChangelog, EntrySequence newest\-vs\-target, ChangesFileFormat older entries, UpstreamReleases release coverage) run against the target\*(Aqs current files. `\-\-target\-git\-ref` compares against a git ref instead, and `\-\-target\-dir` against a directory holding the target\*(Aqs files; exactly one target source. UpstreamReleases fetches the upstream release list for the local spec\*(Aqs forge or registry, only when a spec\*(Aqs Version moved up to a non\-snapshot release; a failed fetch skips the rule with a reason instead of failing the validate. EntryAuthorMatchesSubmitter compares the newest entry\*(Aqs author with the resolved submitter identity (the `changelog identity` chain); with no identity resolved the rule is skipped with a reason. SpecChangeCoverage checks spec\-only changes are covered by the new entries (target only); EntryClaimsMatchDiff checks the new entries\*(Aq claims against the diff (target only). Exits non\-zero naming the failing rule
 .SH OPTIONS
 .TP
 \fB\-\-target\-project\fR \fI<TARGET_PROJECT>\fR
@@ -15,6 +15,12 @@ The target project to compare against
 \fB\-\-target\-package\fR \fI<TARGET_PACKAGE>\fR
 The target package to compare against
 .TP
+\fB\-\-target\-git\-ref\fR \fI<TARGET_GIT_REF>\fR
+The git ref to compare against instead of an OBS target: the target snapshot is the package directory as it stands at this ref (the upstream branch of a fork PR, or the base revision of a working copy). Refused together with \-\-target\-project/\-\-target\-package and \-\-target\-dir
+.TP
+\fB\-\-target\-dir\fR \fI<TARGET_DIR>\fR
+A directory holding the target\*(Aqs files instead of an OBS target: the target snapshot is read from it (a baseline snapshot, or an osc checkout\*(Aqs committed copy in `.osc/sources`). Refused together with \-\-target\-project/\-\-target\-package and \-\-target\-git\-ref
+.TP
 \fB\-\-entries\fR \fI<ENTRIES>\fR [default: 1]
 Newest N entries to lint for format, and the number of new entries the submission may carry vs the target (default 1: one entry per SR)
 .TP
@@ -22,7 +28,7 @@ Newest N entries to lint for format, and the number of new entries the submissio
 Validate the package as it stands at this git ref (the head of a PR branch, or the state before a rebase) instead of the working tree. The NEWS lookup needs the tarball on disk, so it is skipped with a ref — EntryNeedsDetail still runs, without the news note
 .TP
 \fB\-\-submission\fR
-Scope the report to the submission: only the `.changes` entries the local package adds over the target are judged, so frozen history never refuses. Old entries are left alone, except a foreign\-style header (no timestamp shape), whose minimal repair is sanctioned. Needs a target (`\-\-target\-project`/`\-\-target\-package`)
+Scope the report to the submission: only the `.changes` entries the local package adds over the target are judged, so frozen history never refuses. Old entries are left alone, except a foreign\-style header (no timestamp shape), whose minimal repair is sanctioned. Needs a target (`\-\-target\-project`/`\-\-target\-package`, `\-\-target\-git\-ref`, or `\-\-target\-dir`)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

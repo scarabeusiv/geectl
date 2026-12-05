@@ -1381,20 +1381,23 @@ fn check_target_rules(
                 } else {
                     "removal"
                 };
-                // The Source: exemption (either spec). The
-                // comparison is the FilesReferencedInSpec/ChangesFileBelongsToPackage glob (`%{...}` is a
-                // wildcard, over the value's basename), not exact
-                // equality: a patch carried as a macro or URL source
-                // is exempt too.
+                // The Source: exemption (either spec): exact
+                // equality with the `Source:` value, like
+                // factory-auto (`check_source.py`,
+                // `detect_mentioned_patches`) and the skill's
+                // `changes-patches.sh`. A patch carried as a macro
+                // or URL source is NOT exempt: the bot declines
+                // it, so the validator flags it too.
                 let exempt = parsed
                     .specs
                     .values()
                     .chain(target_parsed.specs.values())
                     .flat_map(|spec| spec.sources.iter())
-                    .any(|value| source_value_matches(value.trim(), patch));
+                    .any(|value| value.trim() == *patch);
                 if !exempt {
                     let glued: String = plus_minus.concat();
-                    let hint = if glued.contains(patch) {
+                    let spaced: String = plus_minus.join(" ");
+                    let hint = if glued.contains(patch) || spaced.contains(patch) {
                         " (it is there, but wrapped across lines — keep the filename on one line)"
                     } else {
                         ""
@@ -6517,9 +6520,12 @@ mod tests {
     }
 
     #[test]
-    fn patches_mentioned_in_changelog_source_exemption_covers_macro_and_url_sources() {
-        // A patch carried as a Source: via a macro or a URL is
-        // exempt: the FilesReferencedInSpec glob, not exact equality.
+    fn patches_mentioned_in_changelog_source_exemption_is_exact_not_macro_or_url() {
+        // A patch carried as a Source: via a macro or a URL is NOT
+        // exempt: factory-auto compares the `Source:` value for
+        // exact equality with the filename, so the bot declines
+        // it — and the validator flags it too. Only the literal
+        // filename is exempt.
         let target_spec = SPEC.replace("Version:        2.0", "Version:        1.0");
         let target = snapshot(&[
             ("foo.spec", &target_spec),
@@ -6553,10 +6559,204 @@ mod tests {
             ("foo-extra.patch", "diff"),
         ]);
         let report = validate(&local, Some(&target), &ValidateOptions::default());
-        assert!(!report
+        let mentioned: Vec<&Finding> = report
             .findings
             .iter()
-            .any(|f| f.rule == Rule::PatchesMentionedInChangelog));
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 2, "findings: {:?}", report.findings);
+        assert!(mentioned.iter().any(|f| f.message.contains("data.patch")));
+        assert!(mentioned
+            .iter()
+            .any(|f| f.message.contains("foo-extra.patch")));
+    }
+
+    /// Prepend one new entry to an existing `.changes` text, leaving
+    /// the older entries byte-identical — the shape a submission
+    /// has against its target.
+    fn prepend_entry(body: &str, rest: &str) -> String {
+        let sep = "-".repeat(67);
+        format!(
+            "{sep}\nTue Jun  2 16:31:48 UTC 2026 - Jane Packager <jane@example.com>\n\n{body}\n\n{rest}"
+        )
+    }
+
+    #[test]
+    fn patches_mentioned_in_changelog_rename_glob_flags_the_new_names_only() {
+        // The skill's rename-glob fixture: three patches renamed,
+        // the old names dropped literally, the new ones named only
+        // as a glob — three added findings, none deleted.
+        let spec = "Name:           zoo\nVersion:        2.10.1\nLicense:        GPL-3.0-only\nSource0:        zoo-2.10pl1.tar.gz\nPatch0:         zoo.patch\n%changelog\n";
+        let target_changes = changes_file(
+            "- Add zoo-64bit-header-check.patch: fix the header check on 64-bit",
+            "- Initial package",
+        );
+        let target = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &target_changes),
+            ("zoo-2.10-CAN-2005-2349.patch", "diff"),
+            ("zoo-2.10-security-infinite_loop.patch", "diff"),
+            ("zoo-2.10-tempfile.patch", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let local_changes = prepend_entry(
+            "- Update to version 2.10.1\n- Drop zoo-2.10-tempfile.patch, zoo-2.10-CAN-2005-2349.patch and\n  zoo-2.10-security-infinite_loop.patch; add the same patches\n  renamed to zoo-2.10.1-*.patch (byte-identical, no content change).",
+            &target_changes,
+        );
+        let local = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &local_changes),
+            ("zoo-2.10.1-CAN-2005-2349.patch", "diff"),
+            ("zoo-2.10.1-security-infinite_loop.patch", "diff"),
+            ("zoo-2.10.1-tempfile.patch", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 3, "findings: {:?}", report.findings);
+        assert!(mentioned
+            .iter()
+            .all(|f| f.message.contains("is being added")));
+    }
+
+    #[test]
+    fn patches_mentioned_in_changelog_diff_and_dif_extensions_count() {
+        // The skill's diff-dif fixture: x.diff removed, y.dif
+        // added, neither mentioned — one deleted, one added.
+        let spec = "Name:           zoo\nVersion:        2.10.1\nLicense:        GPL-3.0-only\nSource0:        zoo-2.10pl1.tar.gz\nPatch0:         zoo.patch\n%changelog\n";
+        let target_changes = changes_file(
+            "- Add zoo-64bit-header-check.patch: fix the header check on 64-bit",
+            "- Initial package",
+        );
+        let target = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &target_changes),
+            ("x.diff", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let local_changes = prepend_entry("- Refresh the fixes", &target_changes);
+        let local = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &local_changes),
+            ("y.dif", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 2, "findings: {:?}", report.findings);
+        assert!(mentioned
+            .iter()
+            .any(|f| f.message.contains("x.diff") && f.message.contains("is being deleted")));
+        assert!(mentioned
+            .iter()
+            .any(|f| f.message.contains("y.dif") && f.message.contains("is being added")));
+    }
+
+    #[test]
+    fn patches_mentioned_in_changelog_mention_in_an_old_entry_does_not_count() {
+        // The skill's old-entry-only fixture: the patch name sits
+        // only in the untouched older entry — still a finding.
+        let spec = "Name:           zoo\nVersion:        2.10.1\nLicense:        GPL-3.0-only\nSource0:        zoo-2.10pl1.tar.gz\nPatch0:         zoo.patch\n%changelog\n";
+        let target_changes = changes_file(
+            "- Add zoo-64bit-header-check.patch: fix the header check on 64-bit",
+            "- Initial package",
+        );
+        let target = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &target_changes),
+            ("zoo.patch", "diff"),
+        ]);
+        let local_changes = prepend_entry("- Update to version 2.10.1", &target_changes);
+        let local = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &local_changes),
+            ("zoo-64bit-header-check.patch", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 1, "findings: {:?}", report.findings);
+        assert!(mentioned[0]
+            .message
+            .contains("zoo-64bit-header-check.patch"));
+    }
+
+    #[test]
+    fn patches_mentioned_in_changelog_wrapped_name_carries_the_hint() {
+        // The skill's wrapped fixture: the added patch name is
+        // split by the 67-column wrap — a finding with the hint.
+        let spec = "Name:           zoo\nVersion:        2.10.1\nLicense:        GPL-3.0-only\nSource0:        zoo-2.10pl1.tar.gz\nPatch0:         zoo.patch\n%changelog\n";
+        let target_changes = changes_file(
+            "- Add zoo-64bit-header-check.patch: fix the header check on 64-bit",
+            "- Initial package",
+        );
+        let target = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &target_changes),
+            ("zoo.patch", "diff"),
+        ]);
+        let local_changes = prepend_entry(
+            "- Add zoo-some-rather-long-descriptive-\n  fix.patch: keep the header check from misfiring on empty archives",
+            &target_changes,
+        );
+        let local = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &local_changes),
+            ("zoo-some-rather-long-descriptive-fix.patch", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 1, "findings: {:?}", report.findings);
+        assert!(mentioned[0].message.contains("wrapped across lines"));
+    }
+
+    #[test]
+    fn patches_mentioned_in_changelog_name_split_at_a_space_carries_the_hint() {
+        // A filename holding a space, split at the space: the
+        // glued lines do not hold it, the spaced join does.
+        let spec = "Name:           zoo\nVersion:        2.10.1\nLicense:        GPL-3.0-only\nSource0:        zoo-2.10pl1.tar.gz\nPatch0:         zoo.patch\n%changelog\n";
+        let target_changes = changes_file(
+            "- Add zoo-64bit-header-check.patch: fix the header check on 64-bit",
+            "- Initial package",
+        );
+        let target = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &target_changes),
+            ("zoo.patch", "diff"),
+        ]);
+        let local_changes = prepend_entry("- mention foo\n  bar.patch", &target_changes);
+        let local = snapshot(&[
+            ("zoo.spec", spec),
+            ("zoo.changes", &local_changes),
+            ("foo bar.patch", "diff"),
+            ("zoo.patch", "diff"),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(mentioned.len(), 1, "findings: {:?}", report.findings);
+        assert!(mentioned[0].message.contains("foo bar.patch"));
+        assert!(mentioned[0].message.contains("wrapped across lines"));
     }
 
     fn spec_with(version: &str) -> String {
