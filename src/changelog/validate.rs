@@ -1330,11 +1330,15 @@ fn check_target_rules(
         to_mention.insert(patch, "added");
     }
     if !to_mention.is_empty() {
-        // The +/- lines of the `.changes` diffs.
+        // The +/- lines of the `.changes` diffs, from the local
+        // (new-side) files only: a deleted `.changes` file's
+        // removed lines are not mention lines — the script
+        // builds its `.changes` diff from new-side files only,
+        // so a patch mentioned only in a deleted file counts as
+        // unmentioned. The SubmissionCarriesEntry union above
+        // stays untouched: a deleted file counts as changed there.
         let mut plus_minus: Vec<String> = Vec::new();
-        let mut all_changes: BTreeSet<&str> = BTreeSet::new();
-        all_changes.extend(local.changes_names());
-        all_changes.extend(target.changes_names());
+        let all_changes: BTreeSet<&str> = local.changes_names().into_iter().collect();
         for name in &all_changes {
             let old_lines: Vec<String> = target
                 .files
@@ -4317,6 +4321,78 @@ mod tests {
             .any(|s| s.rule == Rule::EntryClaimsMatchDiff
                 && s.reason
                     .contains("no .changes file with a spec in both snapshots")));
+    }
+
+    #[test]
+    fn target_rules_deleted_changes_file_lines_are_not_mentions() {
+        // A patch mentioned only in a deleted `.changes` file
+        // is unmentioned: the +/- lines come from the local
+        // (new-side) files only, like changes-patches.sh.
+        let target = snapshot(&[
+            ("foo.spec", SPEC),
+            (
+                "foo.changes",
+                &changes_file("- Update to 1.0", "- Initial package"),
+            ),
+            (
+                "extra.changes",
+                &changes_file("- Fix fix.patch", "- Initial package"),
+            ),
+            ("fix.patch", "diff"),
+        ]);
+        // Local: extra.changes and fix.patch both deleted; the
+        // newest foo.changes entry does not mention fix.patch.
+        let local = snapshot(&[
+            ("foo.spec", SPEC),
+            ("foo.changes", &changes_file_with_newest("- Update to 2.0")),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        let patches_mentioned: Vec<&Finding> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == Rule::PatchesMentionedInChangelog)
+            .collect();
+        assert_eq!(
+            patches_mentioned.len(),
+            1,
+            "findings: {:?}",
+            report.findings
+        );
+        assert!(
+            patches_mentioned[0].message.contains("fix.patch"),
+            "{}",
+            patches_mentioned[0].message
+        );
+    }
+
+    #[test]
+    fn target_rules_deleted_changes_file_lines_are_not_mentions_when_named_locally() {
+        // Control: the same deleted file, but the local newest
+        // entry names the dropped patch — mentioned, no finding.
+        let target = snapshot(&[
+            ("foo.spec", SPEC),
+            (
+                "foo.changes",
+                &changes_file("- Update to 1.0", "- Initial package"),
+            ),
+            (
+                "extra.changes",
+                &changes_file("- Fix fix.patch", "- Initial package"),
+            ),
+            ("fix.patch", "diff"),
+        ]);
+        let local = snapshot(&[
+            ("foo.spec", SPEC),
+            (
+                "foo.changes",
+                &changes_file_with_newest("- Update to 2.0\n  * Drop fix.patch"),
+            ),
+        ]);
+        let report = validate(&local, Some(&target), &ValidateOptions::default());
+        assert!(!report
+            .findings
+            .iter()
+            .any(|f| f.rule == Rule::PatchesMentionedInChangelog));
     }
 
     #[test]
