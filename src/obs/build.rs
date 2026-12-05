@@ -4564,7 +4564,10 @@ impl<'a> ObsClient<'a> {
     /// with the project meta edited in place): the repository's name,
     /// architectures, and the repositories it builds against. A
     /// repository with the same name already there is an error, not a
-    /// no-op — like `osc repo add`, which refuses a duplicate. With
+    /// no-op — like `osc repo add`, which refuses a duplicate. A
+    /// concurrent same-name add that lands mid-edit is not an error:
+    /// the retry finds the repository already there and succeeds
+    /// with nothing written. With
     /// `disable_publish`, the added repository is also publish
     /// disabled. Requires OBS credentials. In dry-run the
     /// addition is recorded in the plan and nothing is written — the
@@ -4651,10 +4654,10 @@ impl<'a> ObsClient<'a> {
         self.edit_project_meta(project, |doc| remove_repository_from_meta(doc, name))
     }
 
-    /// Attempts for a project-meta edit: the first try plus
-    /// re-reads. A concurrent edit is re-applied onto the fresh
-    /// document; only a meta that keeps changing across all
-    /// attempts fails.
+    /// Attempts for a project-meta edit: 3 in total — the first
+    /// try plus up to two re-reads. A concurrent edit is
+    /// re-applied onto the fresh document; only a meta that
+    /// keeps changing across all attempts fails.
     const PROJECT_META_EDIT_ATTEMPTS: usize = 3;
 
     /// Edit the project meta of `project` with `edit`, guarding the
@@ -4672,8 +4675,12 @@ impl<'a> ObsClient<'a> {
     /// the final re-read and the PUT is still overwritten, because
     /// the PUT itself is unconditional — only a change the re-read
     /// observes is preserved. An edit that changes nothing writes
-    /// nothing and needs no re-read. Returns the edit's value on the
-    /// document that was actually PUT.
+    /// nothing and needs no re-read, returning `Ok(false)`. A
+    /// re-applied edit that finds its target already there
+    /// (`AlreadyExists`) succeeds the same way: a concurrent edit
+    /// produced the state the edit wanted, so nothing is left to
+    /// write. Otherwise returns the edit's value on the document
+    /// that was actually PUT.
     fn edit_project_meta<F>(&self, project: &str, edit: F) -> Result<bool, GeectlError>
     where
         F: Fn(&mut XmlDoc) -> Result<bool, GeectlError>,
@@ -4681,7 +4688,19 @@ impl<'a> ObsClient<'a> {
         let (mut raw, mut doc) = self.read_project_meta_doc(project)?;
         let mut attempts = 0;
         loop {
-            let changed = edit(&mut doc)?;
+            let changed = match edit(&mut doc) {
+                Ok(changed) => changed,
+                Err(err) if attempts > 0 && err.kind() == ErrorKind::AlreadyExists => {
+                    // A re-applied edit that finds its target
+                    // already there: a concurrent edit produced
+                    // the state this edit wanted, so the retry
+                    // succeeds with nothing left to write. The
+                    // first application still fails loudly on a
+                    // duplicate.
+                    return Ok(false);
+                }
+                Err(err) => return Err(err),
+            };
             if !changed {
                 return Ok(false);
             }
@@ -12635,6 +12654,25 @@ mod tests {
         assert_eq!(repos[0].name, "standard");
         assert_eq!(repos[1].name, "ports");
         assert_eq!(repos[2], new_repo());
+    }
+
+    #[test]
+    fn add_repository_retry_treats_concurrent_same_name_add_as_success() {
+        // The guard re-read sees the same repository added
+        // concurrently: the wanted end state already holds, so
+        // the retry treats "already there" as success instead
+        // of failing with AlreadyExists — and nothing is PUT.
+        let with_new_repo = "<project name=\"test:factory\"><title>Test factory</title><description>A test project</description><repository name=\"standard\"><arch>x86_64</arch><arch>i586</arch><path project=\"openSUSE.org:openSUSE:Tumbleweed\" repository=\"standard\"/></repository><repository name=\"new-repo\"><arch>x86_64</arch><arch>aarch64</arch><path project=\"test:factory\" repository=\"standard\"/><path project=\"test:devel\" repository=\"standard\"/></repository></project>";
+        let http = FakeHttp::new().with_get_sequence(
+            "https://api.opensuse.org/source/test:factory/_meta",
+            &[PROJECT_META, with_new_repo],
+        );
+        let client = ObsClient::with_credentials(&http, basic_credentials()).unwrap();
+        assert!(!client
+            .add_repository("test:factory", &new_repo(), false, &DryRun::new(false))
+            .unwrap());
+        assert_eq!(http.get_calls().len(), 2);
+        assert!(http.put_calls().is_empty());
     }
 
     #[test]
