@@ -620,7 +620,7 @@ pub fn run_pull_request(
             let reference: PullRequestRef = args.reference.parse()?;
             if let PullRequestRef::Obs(id) = &reference {
                 return Err(GeectlError::new(
-                    ErrorKind::InvalidInput,
+                    ErrorKind::UnsupportedFlagForBackend,
                     format!(
                         "edit changes the title and body of a Gitea pull request; {id} is an OBS submit request"
                     ),

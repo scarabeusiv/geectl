@@ -8246,11 +8246,11 @@ fn checkout_pr_obs_reference_fails_without_credentials() {
         .unwrap();
     // The OBS arm is refused before any credential resolution.
     assert!(!out.status.success());
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(38));
     assert!(String::from_utf8_lossy(&out.stdout).is_empty());
     let value: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stderr).trim()).unwrap();
-    assert_eq!(value["error"]["code"], "invalid_input");
+    assert_eq!(value["error"]["code"], "unsupported_flag_for_backend");
     // The detail is in "context"; "message" is the generic kind text.
     assert!(
         value["error"]["context"]
@@ -12345,11 +12345,11 @@ fn pull_request_edit_refuses_an_obs_reference() {
         .args(["pull-request", "edit", "obs:123", "--title", "New title"])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(38));
     assert!(String::from_utf8_lossy(&out.stdout).is_empty());
     let value: serde_json::Value =
         serde_json::from_str(String::from_utf8_lossy(&out.stderr).trim()).unwrap();
-    assert_eq!(value["error"]["code"], "invalid_input");
+    assert_eq!(value["error"]["code"], "unsupported_flag_for_backend");
     assert!(
         value["error"]["context"]
             .as_str()

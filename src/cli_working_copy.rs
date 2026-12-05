@@ -675,7 +675,7 @@ fn checkout_project_result(
 /// its OBS handle the same way.
 fn obs_reference_error(id: u64) -> GeectlError {
     GeectlError::new(
-        ErrorKind::InvalidInput,
+        ErrorKind::UnsupportedFlagForBackend,
         format!("checkout-pr checks out a Gitea pull request; {id} is an OBS submit request"),
     )
 }
@@ -2558,7 +2558,7 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(
             err.to_string().contains("is an OBS submit request"),
             "message: {err}"
@@ -2570,7 +2570,7 @@ mod tests {
         // The refusal fires before any config or credential
         // resolution: it is reachable with no config at all.
         let err = checkout_pr("obs:123", &Debug::disabled(), false, None).unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(
             err.to_string().contains("is an OBS submit request"),
             "message: {err}"

@@ -3052,7 +3052,7 @@ pub fn checkout_pull_request(
         } => (owner, repo, number),
         PullRequestRef::Obs(id) => {
             return Err(GeectlError::new(
-                ErrorKind::InvalidInput,
+                ErrorKind::UnsupportedFlagForBackend,
                 format!(
                     "checkout_pull_request checks out a Gitea pull request; {id} is an OBS submit request"
                 ),
@@ -18738,7 +18738,7 @@ mod tests {
         let err =
             checkout_pull_request(&client, &gitea, &PullRequestRef::Obs(123), &dir.path, None)
                 .unwrap_err();
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(
             err.to_string().contains("is an OBS submit request"),
             "message: {err}"

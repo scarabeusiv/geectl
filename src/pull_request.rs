@@ -1665,7 +1665,7 @@ impl<'a> PullRequestClient<'a> {
     ) -> Result<Option<PullRequest>, GeectlError> {
         match reference {
             PullRequestRef::Obs(id) => Err(GeectlError::new(
-                ErrorKind::InvalidInput,
+                ErrorKind::UnsupportedFlagForBackend,
                 format!(
                     "edit changes the title and body of a Gitea pull request; {id} is an OBS submit request"
                 ),
@@ -2199,7 +2199,7 @@ impl<'a> PullRequestClient<'a> {
             PullRequestRef::Obs(id) => {
                 if let Some(method) = options.method {
                     return Err(GeectlError::new(
-                        ErrorKind::InvalidInput,
+                        ErrorKind::UnsupportedFlagForBackend,
                         format!(
                             "--method {} does not apply to an OBS submit request: OBS has no merge style",
                             method.as_str()
@@ -2208,7 +2208,7 @@ impl<'a> PullRequestClient<'a> {
                 }
                 if !options.forward {
                     return Err(GeectlError::new(
-                        ErrorKind::InvalidInput,
+                        ErrorKind::UnsupportedFlagForBackend,
                         "--no-forward does not apply to an OBS submit request: the merge always forwards after accepting",
                     ));
                 }
@@ -2265,7 +2265,7 @@ impl<'a> PullRequestClient<'a> {
                 // the CLI's: a refused merge does no forward reads.
                 if options.force {
                     return Err(GeectlError::new(
-                        ErrorKind::InvalidInput,
+                        ErrorKind::UnsupportedFlagForBackend,
                         "--force does not apply to a Gitea pull request: the merge API takes no force flag",
                     ));
                 }
@@ -6976,7 +6976,7 @@ mod tests {
         let err = act_client(None, Some(&gitea))
             .edit(&obs_ref(), None, None, &DryRun::new(false))
             .expect_err("an OBS edit with nothing to change must fail as OBS");
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(err.to_string().contains("is an OBS submit request"));
     }
 
@@ -7002,7 +7002,7 @@ mod tests {
         let err = act_client(None, Some(&gitea))
             .edit(&obs_ref(), Some("New title"), None, &DryRun::new(false))
             .expect_err("an edit of an OBS submit request must fail");
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(err.to_string().contains("is an OBS submit request"));
     }
 
@@ -9667,7 +9667,7 @@ please fix this</comment></comments>"#,
         let err = act_client(Some(&obs), None)
             .merge_with_forward(&obs_ref(), &options, &DryRun::new(false))
             .expect_err("a merge method on an OBS ref must fail");
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(err.to_string().contains("--method squash"));
         assert!(http.post_calls().is_empty());
         assert!(http.get_calls().is_empty());
@@ -9684,7 +9684,7 @@ please fix this</comment></comments>"#,
         let err = act_client(Some(&obs), None)
             .merge_with_forward(&obs_ref(), &options, &DryRun::new(false))
             .expect_err("a --no-forward on an OBS ref must fail");
-        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(err.kind(), ErrorKind::UnsupportedFlagForBackend);
         assert!(err.to_string().contains("--no-forward"));
         assert!(http.post_calls().is_empty());
         assert!(http.get_calls().is_empty());
