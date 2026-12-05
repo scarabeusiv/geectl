@@ -87,6 +87,7 @@ pub mod gitea;
 pub mod http;
 pub mod local_build;
 pub mod maintenance;
+pub mod membership;
 pub mod meta;
 pub mod obs;
 pub mod obs_name;

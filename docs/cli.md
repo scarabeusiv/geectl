@@ -401,9 +401,10 @@ without evaluating trust.
 
 The `pull-request search` JSON carries the skipped read-backs in `skipped_items` (each: `reference`, `kind`, `error` — the reference as `obs:<id>` or `gitea:<owner>/<repo>#<number>`, the kind as the error's code); the text rendering omits them; one `skipped: <reference>: <error>` line per item goes to stderr.
 
-## `person` — unified person search
+## `person` — unified person lookups
 
 - `geectl person search <QUERY>` — Search for a person: the OBS projects naming the login, and the Gitea users matching the keyword; one list of results, each naming its `source` (`obs` or `gitea`) and `kind` (`project` or `user`); an arm without credentials is skipped and the search runs on the other arm, naming the skipped arm in the result; key flags: --backend <BACKEND>
+- `geectl person memberships <LOGIN>` — List the OBS projects and packages naming a login, each with the login's roles on it; one unified list, projects first, each row naming its `source` (`obs`) and `kind` (`project` or `package`); the roles come from each item's meta, read after the search; key flags: --role <ROLE>, --kind <KIND>
 
 ## `meta` — unified meta write
 

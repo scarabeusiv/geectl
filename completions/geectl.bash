@@ -856,6 +856,9 @@ _geectl() {
             geectl__subcmd__help__subcmd__meta,set)
                 cmd="geectl__subcmd__help__subcmd__meta__subcmd__set"
                 ;;
+            geectl__subcmd__help__subcmd__person,memberships)
+                cmd="geectl__subcmd__help__subcmd__person__subcmd__memberships"
+                ;;
             geectl__subcmd__help__subcmd__person,search)
                 cmd="geectl__subcmd__help__subcmd__person__subcmd__search"
                 ;;
@@ -1288,11 +1291,17 @@ _geectl() {
             geectl__subcmd__person,help)
                 cmd="geectl__subcmd__person__subcmd__help"
                 ;;
+            geectl__subcmd__person,memberships)
+                cmd="geectl__subcmd__person__subcmd__memberships"
+                ;;
             geectl__subcmd__person,search)
                 cmd="geectl__subcmd__person__subcmd__search"
                 ;;
             geectl__subcmd__person__subcmd__help,help)
                 cmd="geectl__subcmd__person__subcmd__help__subcmd__help"
+                ;;
+            geectl__subcmd__person__subcmd__help,memberships)
+                cmd="geectl__subcmd__person__subcmd__help__subcmd__memberships"
                 ;;
             geectl__subcmd__person__subcmd__help,search)
                 cmd="geectl__subcmd__person__subcmd__help__subcmd__search"
@@ -6571,8 +6580,22 @@ _geectl() {
             return 0
             ;;
         geectl__subcmd__help__subcmd__person)
-            opts="search"
+            opts="search memberships"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        geectl__subcmd__help__subcmd__person__subcmd__memberships)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -9177,7 +9200,7 @@ _geectl() {
             return 0
             ;;
         geectl__subcmd__person)
-            opts="-h --format --debug --debug-body --live --instance --help search help"
+            opts="-h --format --debug --debug-body --live --instance --help search memberships help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9199,7 +9222,7 @@ _geectl() {
             return 0
             ;;
         geectl__subcmd__person__subcmd__help)
-            opts="search help"
+            opts="search memberships help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9226,6 +9249,20 @@ _geectl() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        geectl__subcmd__person__subcmd__help__subcmd__memberships)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         geectl__subcmd__person__subcmd__help__subcmd__search)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -9233,6 +9270,36 @@ _geectl() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        geectl__subcmd__person__subcmd__memberships)
+            opts="-h --role --kind --format --debug --debug-body --live --instance --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --role)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --kind)
+                    COMPREPLY=($(compgen -W "project package" -- "${cur}"))
+                    return 0
+                    ;;
+                --format)
+                    COMPREPLY=($(compgen -W "json text" -- "${cur}"))
+                    return 0
+                    ;;
+                --instance)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;

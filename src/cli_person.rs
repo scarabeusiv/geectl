@@ -1,4 +1,4 @@
-//! Person search (`geectl person search`).
+//! Person lookups (`geectl person search`, `geectl person memberships`).
 //!
 //! The unified person search: one operation over the OBS
 //! person-match and the Gitea user search. A read, always live:
@@ -36,19 +36,27 @@
 //! avatar URL (a URL, not an identifier) and no project
 //! description (long free text — titles stay). The JSON payload
 //! remains the complete record in every case.
+//!
+//! The memberships list (`geectl person memberships`) is OBS-only:
+//! Gitea's repo listing carries no per-person role, so there is no
+//! Gitea arm to run — the rows still carry their `source`, like the
+//! search results, so an arm can join later. The roles come from
+//! each item's meta, read after the search (see
+//! `crate::membership`).
 
 use crate::auth::Credentials;
 use crate::debug::{strip_terminal_controls_marked, Debug};
 use crate::error::{ErrorKind, GeectlError};
 use crate::gitea::{GiteaClient, GiteaUser};
 use crate::http::{HttpClient, Timeout, UreqClient};
+use crate::membership::{Membership, MembershipClient, MembershipKind, MembershipsByPerson};
 use crate::obs::{ObsClient, ProjectMatch};
 use crate::person::{PersonBackend, PersonClient, PersonSearch, PersonSearchResult};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
 /// The `person` command group: the unified person search over
-/// both backends.
+/// both backends, and the memberships list over OBS.
 #[derive(Debug, Subcommand)]
 pub enum PersonCommand {
     /// Search for a person: the OBS projects naming the login,
@@ -56,6 +64,10 @@ pub enum PersonCommand {
     /// results, each naming its source. With no `--backend` both
     /// arms run, OBS first then Gitea.
     Search(SearchArgs),
+    /// List the OBS projects and packages naming a login, each
+    /// with the login's roles on it — one unified list, projects
+    /// first. Filter with `--role` (repeatable) or `--kind`.
+    Memberships(MembershipsArgs),
 }
 
 /// Arguments for `person search`.
@@ -67,6 +79,21 @@ pub struct SearchArgs {
     /// backend both arms run, OBS first then Gitea.
     #[arg(long, value_parser = ["obs", "gitea"])]
     backend: Option<String>,
+}
+
+/// Arguments for `person memberships`.
+#[derive(Debug, Args)]
+pub struct MembershipsArgs {
+    /// The OBS login to list memberships for.
+    login: String,
+    /// Keep only rows where the login holds this role
+    /// (`maintainer`, `bugowner`, `reviewer`, …); repeatable.
+    #[arg(long)]
+    role: Vec<String>,
+    /// Keep only this kind (`project` or `package`). With no kind
+    /// both kinds list, projects first.
+    #[arg(long, value_parser = ["project", "package"])]
+    kind: Option<String>,
 }
 
 /// Run a `person` command, returning the JSON payload and its text
@@ -120,6 +147,27 @@ pub fn run_person(
                 }
             }
         }
+        PersonCommand::Memberships(args) => {
+            // The kind is parsed and the query validated before
+            // any credential resolution, like the search above.
+            let kind = match &args.kind {
+                Some(kind) => Some(kind.parse::<MembershipKind>()?),
+                None => None,
+            };
+            let query = MembershipsByPerson {
+                login: args.login.clone(),
+                roles: args.role.clone(),
+                kind,
+            };
+            query.validate()?;
+            // OBS-only: Gitea's repo listing carries no per-person
+            // role, so there is no Gitea arm — the library fails
+            // closed without OBS credentials, like a scoped search
+            // without its arm.
+            with_obs(debug, instance, |obs| {
+                memberships_with(&MembershipClient::new(Some(obs)), &query)
+            })
+        }
     }
 }
 
@@ -150,6 +198,85 @@ fn search_with(
             .collect::<Vec<_>>(),
     });
     Ok((payload, render_search_text(query, &result, skipped)?))
+}
+
+/// List a login's memberships through the uniform client: the
+/// JSON payload carries the login, the filters, and one `results`
+/// list — the OBS projects then the OBS packages naming it, each
+/// entry naming its source and kind with the login's roles; the
+/// text is the header plus the one unified table.
+fn memberships_with(
+    client: &MembershipClient,
+    query: &MembershipsByPerson,
+) -> Result<(Value, String), GeectlError> {
+    let rows = client.list(query)?;
+    let payload = json!({
+        "login": query.login,
+        "roles": query.roles,
+        "kind": query.kind.map(|kind| kind.as_str()),
+        "results": rows.iter().map(membership_json).collect::<Vec<_>>(),
+    });
+    Ok((payload, render_memberships_text(query, &rows)?))
+}
+
+fn membership_json(row: &Membership) -> Value {
+    json!({
+        "source": "obs",
+        "kind": row.kind.as_str(),
+        "name": row.name,
+        "project": row.project,
+        "roles": row.roles,
+        "title": row.title,
+    })
+}
+
+/// The memberships text: the coordinate header, then one table
+/// over the rows — SOURCE/KIND/NAME/ROLES, OBS projects first
+/// then OBS packages. A package's NAME is `project/package`, so
+/// its identity is complete in the one column; empty roles render
+/// as `-`, like a missing title. A list that matched nothing
+/// names the empty case once.
+fn render_memberships_text(
+    query: &MembershipsByPerson,
+    rows: &[Membership],
+) -> Result<String, GeectlError> {
+    let mut header = format!("login: {}", query.login);
+    if !query.roles.is_empty() {
+        header.push_str(&format!(" role: {}", query.roles.join(",")));
+    }
+    if let Some(kind) = query.kind {
+        header.push_str(&format!(" kind: {}", kind.as_str()));
+    }
+    if rows.is_empty() {
+        return Ok(format!(
+            "{header}\nno projects or packages name '{}'",
+            query.login
+        ));
+    }
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    for row in rows {
+        table_rows.push(vec![
+            "obs".to_string(),
+            row.kind.as_str().to_string(),
+            membership_name(row),
+            if row.roles.is_empty() {
+                "-".to_string()
+            } else {
+                row.roles.join(", ")
+            },
+        ]);
+    }
+    Ok(with_header(
+        &header,
+        render_table(&["SOURCE", "KIND", "NAME", "ROLES"], &table_rows)?,
+    ))
+}
+
+fn membership_name(row: &Membership) -> String {
+    match &row.project {
+        Some(project) => format!("{project}/{}", row.name),
+        None => row.name.clone(),
+    }
 }
 
 /// Build the OBS client from the effective config and the
@@ -469,6 +596,151 @@ mod tests {
         let err = TestCli::try_parse_from(["geectl", "search", "alice", "--backend", "github"])
             .expect_err("an unknown backend must not parse");
         assert!(err.to_string().contains("invalid value 'github'"));
+    }
+
+    fn membership(
+        kind: MembershipKind,
+        name: &str,
+        project: Option<&str>,
+        roles: &[&str],
+    ) -> Membership {
+        Membership {
+            kind,
+            name: name.to_string(),
+            project: project.map(str::to_string),
+            roles: roles.iter().map(|role| role.to_string()).collect(),
+            title: None,
+        }
+    }
+
+    #[test]
+    fn memberships_parses_login_positional() {
+        let command = parse(&["geectl", "memberships", "alice"]);
+        assert!(matches!(
+            command,
+            PersonCommand::Memberships(MembershipsArgs {
+                login,
+                role,
+                kind: None
+            }) if login == "alice" && role.is_empty()
+        ));
+    }
+
+    #[test]
+    fn memberships_parses_role_repeat_and_kind() {
+        let command = parse(&[
+            "geectl",
+            "memberships",
+            "alice",
+            "--role",
+            "maintainer",
+            "--role",
+            "bugowner",
+            "--kind",
+            "package",
+        ]);
+        assert!(matches!(
+            command,
+            PersonCommand::Memberships(MembershipsArgs {
+                login,
+                role,
+                kind: Some(kind)
+            }) if login == "alice"
+                && role.iter().map(String::as_str).collect::<Vec<_>>()
+                    == ["maintainer", "bugowner"]
+                && kind == "package"
+        ));
+    }
+
+    #[test]
+    fn memberships_rejects_an_unknown_kind() {
+        let err = TestCli::try_parse_from(["geectl", "memberships", "alice", "--kind", "repo"])
+            .expect_err("an unknown kind must not parse");
+        assert!(err.to_string().contains("invalid value 'repo'"));
+    }
+
+    #[test]
+    fn memberships_text_renders_one_table_and_names_the_empty_case_once() {
+        let query = MembershipsByPerson {
+            login: "alice".to_string(),
+            roles: vec!["maintainer".to_string()],
+            kind: None,
+        };
+        let rows = vec![
+            membership(
+                MembershipKind::Project,
+                "hardware",
+                None,
+                &["maintainer", "reviewer"],
+            ),
+            membership(
+                MembershipKind::Package,
+                "howdy",
+                Some("hardware"),
+                &["maintainer"],
+            ),
+        ];
+        let text = render_memberships_text(&query, &rows)
+            .expect("the locally built rows match the headers");
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next().expect("a header line"),
+            "login: alice role: maintainer"
+        );
+        let columns = lines.next().expect("a column header line");
+        assert!(columns.contains("SOURCE"));
+        assert!(columns.contains("KIND"));
+        assert!(columns.contains("NAME"));
+        assert!(columns.contains("ROLES"));
+        let row = lines.next().expect("a project row line");
+        assert!(row.contains("obs"));
+        assert!(row.contains("project"));
+        assert!(row.contains("hardware"));
+        assert!(row.contains("maintainer, reviewer"));
+        let row = lines.next().expect("a package row line");
+        assert!(row.contains("obs"));
+        assert!(row.contains("package"));
+        assert!(row.contains("hardware/howdy"));
+        assert!(row.contains("maintainer"));
+        assert_eq!(lines.next(), None);
+        assert_eq!(
+            render_memberships_text(&query, &[]).expect("the empty case needs no table"),
+            "login: alice role: maintainer\nno projects or packages name 'alice'"
+        );
+    }
+
+    #[test]
+    fn memberships_text_renders_a_dash_for_empty_roles() {
+        let query = MembershipsByPerson {
+            login: "alice".to_string(),
+            roles: Vec::new(),
+            kind: None,
+        };
+        let rows = vec![membership(MembershipKind::Project, "hardware", None, &[])];
+        let text = render_memberships_text(&query, &rows)
+            .expect("the locally built rows match the headers");
+        let row = text.lines().nth(2).expect("a row line");
+        assert_eq!(
+            row.split_whitespace().collect::<Vec<_>>(),
+            ["obs", "project", "hardware", "-"],
+            "empty roles render as one dash, not blanks:\n{text}"
+        );
+    }
+
+    #[test]
+    fn membership_json_carries_the_typed_values() {
+        let row = membership(
+            MembershipKind::Package,
+            "howdy",
+            Some("hardware"),
+            &["maintainer"],
+        );
+        let json = membership_json(&row);
+        assert_eq!(json["source"], "obs");
+        assert_eq!(json["kind"], "package");
+        assert_eq!(json["name"], "howdy");
+        assert_eq!(json["project"], "hardware");
+        assert_eq!(json["roles"], json!(["maintainer"]));
     }
 
     #[test]

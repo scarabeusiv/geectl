@@ -3983,6 +3983,20 @@ _arguments "${_arguments_options[@]}" : \
 ':query -- The query\: an OBS login, a Gitea keyword:_default' \
 && ret=0
 ;;
+(memberships)
+_arguments "${_arguments_options[@]}" : \
+'*--role=[Keep only rows where the login holds this role (\`maintainer\`, \`bugowner\`, \`reviewer\`, …); repeatable]:ROLE:_default' \
+'--kind=[Keep only this kind (\`project\` or \`package\`). With no kind both kinds list, projects first]:KIND:(project package)' \
+'--format=[Output format for the result payload. Applies to every command. Default\: the \`GEECTL_FORMAT\` environment variable, else the \`format\` key in the config file, else \`json\`]:FORMAT:(json text)' \
+'--instance=[Select the instance for this call, by its alias in the config file'\''s \`\[instances\]\` table. The flag is authoritative\: it beats the \`GEECTL_OBS_URL\` environment variable, the configured URL, and any working-copy state. For OBS, the flagged alias'\''s URL replaces the configured URL and credentials resolve only from the flagged instance'\''s own variables (\`GEECTL_OBS_USERNAME_<ALIAS>\` / \`GEECTL_OBS_PASSWORD\[_FILE\]_<ALIAS>\` / \`GEECTL_OBS_APIKEY\[_FILE\]_<ALIAS>\`); another instance'\''s variables are never borrowed, and a missing credential for the flagged instance fails the call. For Gitea, the host is unaffected, but every Gitea call authenticates with the flagged alias'\''s \`GEECTL_GITEA_TOKEN\[_FILE\]_<ALIAS>\` only]:ALIAS:_default' \
+'--debug[Enable the debug channel\: human-readable diagnostic lines on stderr (HTTP attempts, retries, library decisions). Off by default; \`GEECTL_DEBUG=1\` enables it without the flag]' \
+'--debug-body[Also print request and response bodies on the debug channel (capped at 2048 bytes, redacted, never headers). Implies \`--debug\`]' \
+'--live[Actually perform mutations. Without it, only the plan is printed\: dry-run is the default for mutations]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':login -- The OBS login to list memberships for:_default' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_geectl__subcmd__person__subcmd__help_commands" \
@@ -3996,6 +4010,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:geectl-person-help-command-$line[1]:"
         case $line[1] in
             (search)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(memberships)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -5349,6 +5367,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:geectl-help-person-command-$line[1]:"
         case $line[1] in
             (search)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(memberships)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -7059,8 +7081,14 @@ _geectl__subcmd__help__subcmd__meta__subcmd__set_commands() {
 _geectl__subcmd__help__subcmd__person_commands() {
     local commands; commands=(
 'search:Search for a person\: the OBS projects naming the login, and the Gitea users matching the keyword — one list of results, each naming its source. With no \`--backend\` both arms run, OBS first then Gitea' \
+'memberships:List the OBS projects and packages naming a login, each with the login'\''s roles on it — one unified list, projects first. Filter with \`--role\` (repeatable) or \`--kind\`' \
     )
     _describe -t commands 'geectl help person commands' commands "$@"
+}
+(( $+functions[_geectl__subcmd__help__subcmd__person__subcmd__memberships_commands] )) ||
+_geectl__subcmd__help__subcmd__person__subcmd__memberships_commands() {
+    local commands; commands=()
+    _describe -t commands 'geectl help person memberships commands' commands "$@"
 }
 (( $+functions[_geectl__subcmd__help__subcmd__person__subcmd__search_commands] )) ||
 _geectl__subcmd__help__subcmd__person__subcmd__search_commands() {
@@ -8009,6 +8037,7 @@ _geectl__subcmd__meta__subcmd__set_commands() {
 _geectl__subcmd__person_commands() {
     local commands; commands=(
 'search:Search for a person\: the OBS projects naming the login, and the Gitea users matching the keyword — one list of results, each naming its source. With no \`--backend\` both arms run, OBS first then Gitea' \
+'memberships:List the OBS projects and packages naming a login, each with the login'\''s roles on it — one unified list, projects first. Filter with \`--role\` (repeatable) or \`--kind\`' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'geectl person commands' commands "$@"
@@ -8017,6 +8046,7 @@ _geectl__subcmd__person_commands() {
 _geectl__subcmd__person__subcmd__help_commands() {
     local commands; commands=(
 'search:Search for a person\: the OBS projects naming the login, and the Gitea users matching the keyword — one list of results, each naming its source. With no \`--backend\` both arms run, OBS first then Gitea' \
+'memberships:List the OBS projects and packages naming a login, each with the login'\''s roles on it — one unified list, projects first. Filter with \`--role\` (repeatable) or \`--kind\`' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'geectl person help commands' commands "$@"
@@ -8026,10 +8056,20 @@ _geectl__subcmd__person__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'geectl person help help commands' commands "$@"
 }
+(( $+functions[_geectl__subcmd__person__subcmd__help__subcmd__memberships_commands] )) ||
+_geectl__subcmd__person__subcmd__help__subcmd__memberships_commands() {
+    local commands; commands=()
+    _describe -t commands 'geectl person help memberships commands' commands "$@"
+}
 (( $+functions[_geectl__subcmd__person__subcmd__help__subcmd__search_commands] )) ||
 _geectl__subcmd__person__subcmd__help__subcmd__search_commands() {
     local commands; commands=()
     _describe -t commands 'geectl person help search commands' commands "$@"
+}
+(( $+functions[_geectl__subcmd__person__subcmd__memberships_commands] )) ||
+_geectl__subcmd__person__subcmd__memberships_commands() {
+    local commands; commands=()
+    _describe -t commands 'geectl person memberships commands' commands "$@"
 }
 (( $+functions[_geectl__subcmd__person__subcmd__search_commands] )) ||
 _geectl__subcmd__person__subcmd__search_commands() {
