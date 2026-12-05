@@ -397,8 +397,8 @@ package tracking the new repo's default branch, and verifies the
 package reports as git-backed. The OBS sync lands asynchronously:
 the leaf does not wait for it. Release branches (`factory`,
 `slfo-*`) are cut from the repo's default branch afterwards with
-`gitea branch-create` — `--from` names the source branch or
-full commit SHA, the default branch when omitted;
+`gitea branch-create` — `--from` names the source branch, the default branch when omitted
+(a full commit SHA is refused as the source);
 `pool-create` wires the default branch only.
 
 ```mermaid

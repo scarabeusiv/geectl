@@ -1234,7 +1234,7 @@ struct GenerateRepoRequest {
 
 /// The body of the branch-create POST
 /// (`/api/v1/repos/{owner}/{repo}/branches`): the new branch
-/// name always; the source branch or commit SHA it is cut from.
+/// name always; the source branch it is cut from.
 #[derive(Debug, Serialize)]
 struct CreateBranchRequest {
     new_branch_name: String,
